@@ -358,6 +358,7 @@ fun GatewayEngine.chineseRoutePrefixOf(providerId: String, region: String?): Str
             "chatgpt" -> "ChatGPT"
             "cline" -> "Cline"
             "doubao" -> "豆包"
+            "meoo" -> "秒悟"
             // 未知供应商沿用 id，不硬编中文
             else -> return if (region == null) providerId else "$providerId-$region"
         }

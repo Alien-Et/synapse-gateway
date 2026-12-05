@@ -8,6 +8,7 @@ import io.synapse.core.provider.codebuddy.CodeBuddyProvider
 import io.synapse.core.provider.doubao.DoubaoProvider
 import io.synapse.core.provider.loomy.LoomyProvider
 import io.synapse.core.provider.mcloud.MCloudProvider
+import io.synapse.core.provider.meoo.MeooProvider
 import io.synapse.core.provider.raccoon.RaccoonProvider
 import io.synapse.core.provider.trae.TraeConstants
 import io.synapse.core.provider.trae.TraeProvider
@@ -101,6 +102,19 @@ internal fun registerBuiltinProviders(engine: GatewayEngine) {
             },
             fixedWindow = {
                 engine.providerSettings(DoubaoProvider.ID).option("fixedWindow", "true") != "false"
+            },
+            hooks = engine.hooks,
+            nowMillis = { engine.now() },
+        ),
+    )
+
+    registry.register(
+        MeooProvider(
+            // 线路（侧问 / 完整 Agent）是用户偏好，存 provider options，不进凭证 ——
+            // 换线路不该触发重新登录。
+            line = {
+                engine.providerSettings(MeooProvider.ID)
+                    .option("line", MeooProvider.LINE_BTW)
             },
             hooks = engine.hooks,
             nowMillis = { engine.now() },

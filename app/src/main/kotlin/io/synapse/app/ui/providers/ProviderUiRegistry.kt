@@ -9,6 +9,7 @@ import io.synapse.app.ui.providers.custom.CustomUi
 import io.synapse.app.ui.providers.doubao.DoubaoUi
 import io.synapse.app.ui.providers.loomy.LoomyUi
 import io.synapse.app.ui.providers.mcloud.MCloudUi
+import io.synapse.app.ui.providers.meoo.MeooUi
 import io.synapse.app.ui.providers.raccoon.RaccoonUi
 import io.synapse.app.ui.providers.trae.TraeUi
 
@@ -30,6 +31,7 @@ object ProviderUiRegistry {
         ChatGPTUi,
         ClineUi,
         DoubaoUi,
+        MeooUi,
     ).associateBy { it.id }
 
     private val customCache = ConcurrentHashMap<String, ProviderUi>()

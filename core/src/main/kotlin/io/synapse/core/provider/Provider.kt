@@ -16,6 +16,13 @@ enum class AuthKind {
     /** 标准 OAuth loopback：WebView 拦截回调 URL 拿 code（Antigravity）。 */
     OAUTH_LOOPBACK,
 
+    /**
+     * 应用内 WebView 打开上游登录页，登录完成后从 `CookieManager` 整串取出会话 Cookie
+     * （秒悟 / 阿里 oneday SSO）。没有本地回调端口，也不解析 code：
+     * 上游自己完成 code → 会话的兑换，WebView 只负责把 Cookie 攒下来。
+     */
+    WEBVIEW_COOKIE,
+
     /** 无需登录，凭证即 API Key（自定义供应商）。 */
     NONE,
 }

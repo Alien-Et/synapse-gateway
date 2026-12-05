@@ -136,6 +136,8 @@ internal val CN_ROUTE_PREFIXES = mapOf(
     "Cline" to "cline",
     // 豆包：无区域概念（store-region 只是存储节点），所以只有一个标签。
     "豆包" to "doubao",
+    // 秒悟（阿里云 oneday 账号的 Agent 平台）。无区域概念，只有「个人版」一个入口。
+    "秒悟" to "meoo",
 )
 
 
