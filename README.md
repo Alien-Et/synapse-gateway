@@ -424,7 +424,7 @@ trae-global/qwen-max            →  字节国外/qwen-max
 | `chatgpt` | ChatGPT | Codex 订阅后端 | Responses API，不是 Chat Completions |
 | `cline` | Cline | `api.cline.bot` | 免费池 / 订阅池共用一份凭证 |
 | `doubao` | 豆包 | `api-normal.doubao.com` | 字节 ChatGPT 型；生文/生图/生视频三线路 + 固定窗口；手机号短信登录；**HTTP 200 的流内频控会如实转成失败**，不当成空回复 |
-| `meoo` | 秒悟 | `meoo.com` | 应用内 WebView 直接打开**阿里云官方 SSO 页面**，用户在网页里自己完成手机号登录，App 只在成功后取回会话 Cookie（不再代发短信 / 自拼 passport URL / 维护隐藏 WebView 两套会话）；凭据是 4 个核心 Cookie，**会话与 `__meeo_device_id__` 强绑定，device_id 不符即吊销且不可恢复**（多账号顶号的根因，见 [docs/18](docs/18.登录接口对齐与实测矩阵.md)）；另支持手动粘贴 Cookie；Agent 平台，双线路（侧问不扣积分 / 完整 Agent 扣积分）；`projectId` 传项目 `url_id` |
+| `meoo` | 秒悟 | `meoo.com` | 应用内 WebView 直接打开**阿里云官方 SSO 页面**，用户在网页里自己完成手机号登录，App 只在成功后取回会话 Cookie（不再代发短信 / 自拼 passport URL / 维护隐藏 WebView 两套会话）；凭据是 4 个核心 Cookie，**会话与 `__meeo_device_id__` 强绑定，device_id 不符即吊销且不可恢复**（多账号顶号的根因）；已按「每次登录分配独立 device_id + 旧会话覆盖为占位值」处理，多账号互不顶号（见 [docs/18](docs/18.登录接口对齐与实测矩阵.md)）；另支持手动粘贴 Cookie；Agent 平台，双线路（侧问不扣积分 / 完整 Agent 扣积分）；`projectId` 传项目 `url_id` |
 
 **各家的坑：**
 

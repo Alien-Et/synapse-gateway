@@ -146,7 +146,7 @@ fun MeooLoginDialog(
         if (!isLoggedIn(cookie)) return false
         // 和打开时一模一样 → 还是上次遗留的会话，不算这次登录
         if (cookie == initialCookie) return false
-        onCookie(cookie)
+        onCookie(stripExpiredPlaceholders(cookie))
         return true
     }
 
@@ -277,11 +277,12 @@ fun MeooLoginDialog(
                     factory = { ctx ->
                         WebView(ctx).apply {
                             holder[0] = this
-                            // WebView 就绪之后再取初始 Cookie 快照（见上面的注释）
-                            post {
-                                initialCookie = CookieManager.getInstance()
-                                    .getCookie(MEOO_ORIGIN).orEmpty()
-                            }
+                            // WebView 已创建 → CookieManager 可以安全访问。
+                            // **必须同步、且在 loadUrl 之前**完成设备身份重置与快照：
+                            // 服务端按 device_id 认会话，晚一步就会带着旧身份发请求。
+                            resetDeviceIdentity()
+                            initialCookie = CookieManager.getInstance()
+                                .getCookie(MEOO_ORIGIN).orEmpty()
                             settings.apply {
                                 javaScriptEnabled = true
                                 domStorageEnabled = true
@@ -615,6 +616,84 @@ private fun MeooBrandHeader() {
 }
 
 /**
+ * 给本次登录分配一个**全新的设备身份**，并让上一个账号的会话失效。
+ *
+ * ## 为什么要换 device_id（多账号顶号的根因）
+ *
+ * 秒悟把会话与 `__meeo_device_id__` 强绑定，对照实测：
+ * - 核心 4 个 Cookie + **正确** device_id → 200，`data.user_id` 有值；
+ * - 核心 4 个 + **错误** device_id → 200 但 `data:null`，会话失效；
+ * - 失效后再换回正确 device_id → **仍然失效，不可恢复**。
+ *
+ * 也就是说「device 不匹配」会被服务端判定成会话盗用并**永久吊销**。
+ * 而 `CookieManager` 是全局共享的：登录第一个账号时 meoo 给设备定了 D1，
+ * 登录第二个账号时服务端**不会**重新下发 device_id，WebView 仍带着 D1。
+ * 服务端看到「同一设备 D1 又登了一次」，就把 D1 上的旧会话注销 —— 这就是
+ * 「第二个账号登进来，第一个账号凭证失效」。
+ *
+ * 解法：**每次打开登录页前换一个新的 device_id**，让每个账号拿到独立设备身份。
+ *
+ * ## 为什么先“覆盖”旧会话而不是删掉
+ *
+ * 实测删 Cookie（`removeAllCookies` 或逐条 `Max-Age=0`）之后，App 内 WebView
+ * 再开 passport 页会直接 `net::ERR_FAILED`，连表单都不渲染；同一个 URL 在
+ * 别的 WebView 里却正常。所以这里只做**覆盖设值**：把旧的 `oneday_sid` 等
+ * 写成一个明显无效的占位值，服务端自然不认，等价于「已登出」，
+ * 又避开了删除触发的内核 bug。
+ *
+ * 新的 device_id 与旧会话一起被覆盖后，本次登录是干干净净的一台“新设备”。
+ */
+private fun resetDeviceIdentity() {
+    val manager = CookieManager.getInstance()
+    // 旧会话的 4 个核心 Cookie 覆盖成占位值（不删除，见上面注释）。
+    // ⚠️ 必须显式写 `Domain=.meoo.com`：这 4 个 cookie 属于 `.meoo.com`，
+    // 只按 `https://meoo.com` 写会变成一个 host-only 的同名 cookie，
+    // 旧的那份依然在，请求时两个都会带出去，服务端会按旧值处理 —— 等于没覆盖。
+    SESSION_COOKIE_NAMES.forEach { name ->
+        runCatching {
+            manager.setCookie(MEOO_ORIGIN, "$name=$EXPIRED_PLACEHOLDER; Domain=.meoo.com; Path=/")
+        }
+    }
+    // 全新的设备指纹：每个账号一个，服务端据此认为是不同设备，不会互相顶号
+    val freshDevice = java.util.UUID.randomUUID().toString()
+    runCatching {
+        manager.setCookie(MEOO_ORIGIN, "$DEVICE_ID_COOKIE=$freshDevice; Path=/")
+    }
+    runCatching { manager.flush() }
+}
+
+/**
+ * 去掉占位会话 Cookie，得到一份可以直接存进账号池的干净 Cookie 串。
+ *
+ * 占位值是 [resetDeviceIdentity] 写的「上一个账号已登出」标记：留着它入池，
+ * 下次请求就会带着 `oneday_sid=expired-by-new-login` 去打上游，必被判失效。
+ */
+private fun stripExpiredPlaceholders(cookie: String): String =
+    cookie.split(";")
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.endsWith("=" + EXPIRED_PLACEHOLDER) }
+        .joinToString("; ")
+
+/** 秒悟会话的 4 个核心 Cookie（其余如 lang / cna 与会话无关）。 */
+private val SESSION_COOKIE_NAMES = listOf(
+    "oneday_sid",
+    "oneday_sid.sig",
+    "login_oneday_ticket",
+    "login_oneday_ticket.sig",
+)
+
+/** 设备指纹 Cookie 名（秒悟按它认定“同一台设备”）。 */
+private const val DEVICE_ID_COOKIE = "__meeo_device_id__"
+
+/**
+ * 旧会话覆盖用的占位值。
+ *
+ * 刻意用一个**结构上明显不是有效会话**的串：服务端会当成无效/已登出，
+ * 而不会像「有效 sid + 错误 device_id」那样触发吊销逻辑。
+ */
+private const val EXPIRED_PLACEHOLDER = "expired-by-new-login"
+
+/**
  * 用同一个 Cookie 再请求一次登录回调地址，把服务端 Set-Cookie 收进 CookieManager。
  *
  * 为什么要自己做一遍：阿里云登录成功会 302 到 `meoo.com/aliyunLogin?code=...`，
@@ -626,7 +705,11 @@ private fun captureSessionFromCallback(
     onResult: (String?) -> Unit,
 ) {
     Thread {
-        val cookieHeader = CookieManager.getInstance().getCookie(MEOO_ORIGIN).orEmpty()
+        // 剔除占位值：这是「上一个账号已登出」的标记，不能当成真 Cookie 发给服务端，
+        // 否则服务端会认为带着一个坏会话去换票（实测坏会话 + 换票容易被判异常）。
+        val cookieHeader = stripExpiredPlaceholders(
+            CookieManager.getInstance().getCookie(MEOO_ORIGIN).orEmpty(),
+        )
         var merged: String? = null
         runCatching {
             val conn = URL(callbackUrl).openConnection() as HttpURLConnection
@@ -657,7 +740,7 @@ private fun captureSessionFromCallback(
             }
             val after = CookieManager.getInstance().getCookie(MEOO_ORIGIN).orEmpty()
             if (isLoggedIn(after)) {
-                merged = after
+                merged = stripExpiredPlaceholders(after)
             } else {
                 // CookieManager 在部分 WebView 版本里读不到 HttpOnly 会话；
                 // 用回调 URL 直接走一次原生 HTTP 作为兜底，服务端 Set-Cookie 照样能拿到。
@@ -701,4 +784,6 @@ private fun android.content.Context.findActivity(): android.app.Activity? {
 
 /** 判定是否已拿到秒悟会话：两个关键 Cookie 都在才算。 */
 private fun isLoggedIn(cookie: String): Boolean =
-    cookie.contains("oneday_sid=") && cookie.contains("login_oneday_ticket=")
+    cookie.contains("oneday_sid=") &&
+        cookie.contains("login_oneday_ticket=") &&
+        cookie.contains(SESSION_COOKIE_NAMES[0] + "=" + EXPIRED_PLACEHOLDER).not()
