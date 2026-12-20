@@ -13,6 +13,7 @@ import io.synapse.app.ui.providers.loomy.LoomyUi
 import io.synapse.app.ui.providers.mcloud.MCloudUi
 import io.synapse.app.ui.providers.meoo.MeooUi
 import io.synapse.app.ui.providers.minimax.MiniMaxUi
+import io.synapse.app.ui.providers.qoder.QoderUi
 import io.synapse.app.ui.providers.raccoon.RaccoonUi
 import io.synapse.app.ui.providers.trae.TraeUi
 import io.synapse.app.ui.providers.zcode.ZCodeUi
@@ -40,6 +41,7 @@ object ProviderUiRegistry {
         CopilotUi,
         MiniMaxUi,
         ZCodeUi,
+        QoderUi,
     ).associateBy { it.id }
 
     private val customCache = ConcurrentHashMap<String, ProviderUi>()

@@ -240,6 +240,14 @@ internal class GatewayProxySelector(
             "xunfei.cn",
             // 小浣熊（商汤）
             "xiaohuanxiong.com",
+            // 豆包工作 / 秒悟 / ZCode / MiniMax / Qoder
+            "doubao.com",
+            "meoo.com",
+            "minimaxi.com",
+            "bigmodel.cn",
+            "z.ai",
+            "qoder.cn",
+            "qoder.com.cn",
         )
     }
 }

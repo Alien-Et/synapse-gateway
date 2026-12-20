@@ -118,6 +118,8 @@ internal val EN_ROUTE_PREFIXES = mapOf(
     "zcode" to "zcode",
     "z-code" to "zcode",
     "bigmodel" to "zcode",
+    "qoder" to "qoder",
+    "qoder-cn" to "qoder",
 )
 
 
@@ -157,6 +159,8 @@ internal val CN_ROUTE_PREFIXES = mapOf(
     "ZCode" to "zcode",
     "智谱" to "zcode",
     "GLM" to "zcode",
+    // Qoder：只做国内站，所以只有一个标签，不按站点拆分。
+    "Qoder" to "qoder",
     // 秒悟（阿里云 oneday 账号的 Agent 平台）。无区域概念，只有「个人版」一个入口。
     "秒悟" to "meoo",
 )

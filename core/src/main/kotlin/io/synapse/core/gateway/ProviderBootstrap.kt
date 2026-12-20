@@ -12,6 +12,7 @@ import io.synapse.core.provider.loomy.LoomyProvider
 import io.synapse.core.provider.mcloud.MCloudProvider
 import io.synapse.core.provider.meoo.MeooProvider
 import io.synapse.core.provider.minimax.MiniMaxProvider
+import io.synapse.core.provider.qoder.QoderProvider
 import io.synapse.core.provider.raccoon.RaccoonProvider
 import io.synapse.core.provider.trae.TraeConstants
 import io.synapse.core.provider.trae.TraeProvider
@@ -135,6 +136,13 @@ internal fun registerBuiltinProviders(engine: GatewayEngine) {
 
     registry.register(
         ZCodeProvider(
+            hooks = engine.hooks,
+            nowMillis = { engine.now() },
+        ),
+    )
+
+    registry.register(
+        QoderProvider(
             hooks = engine.hooks,
             nowMillis = { engine.now() },
         ),

@@ -125,6 +125,54 @@
   SOFTWARE.
   ```
 
+### 9. magpie-community/plugins
+
+- 地址：https://github.com/magpie-community/plugins
+- 作者：magpie-community 及贡献者
+- 许可证：MIT
+- 借鉴内容（Qoder 通道）：
+  - `packages/qoder` 的 COSY 签名算法：AES-128-CBC（key 兼作 IV）加密用户信息、
+    RSA-1024 公钥以 PKCS1 包裹 AES key、`md5(payload + "\n" + key + "\n" + ts + "\n" + body + "\n" + path)` 签名，
+    以及 `Authorization` 的三段式形状（Bearer + COSY + 点号 + payload + 点号 + sig）（`core/.../provider/qoder/QoderCrypto.kt`）
+  - 请求体/响应体的自定义 base64 变体（64 字符表 + `$` 补齐 + 首尾各 1/3 对调）
+  - 聊天头与通用 COSY 头的差异集合（省略 `Cosy-MachineToken` / `Cosy-MachineType` / `Cosy-ClientIp`，
+    补 `Cosy-MachineHostname`）
+  - 失败分类的**判定顺序**（排队 `10605` 优先于登录过期）、`max_tokens` 越界按报错里的范围回收、
+    额度三池（套餐 / 附加 / 团队共享）「同时见底」判据
+  - 模型目录的两个场景（`app` / `chat`）合并顺序、`enable` 的 JS 真值语义
+  - 奖励活动（campaigns）领取流程与「只认上游明确 `CLAIMED`」的口径
+  - 正文里文本形式工具调用（`<tool_call>` / `<invoke>` / `<function=>`）的识别与 fail-closed 口径
+
+  本项目为 Kotlin 重写，按本项目既有的分层（`QoderCrypto` / `QoderApi` / `QoderProtocol` /
+  `QoderStream` / `QoderFailure` / `QoderCatalog` / `QoderUsage` / `QoderCheckin`）重新组织，
+  未照搬其工程结构；上游协议的常量（client id、COSY 版本、RSA 公钥、字母表）属客户端内置公开值。
+
+  按 MIT 要求，随附其许可全文：
+
+  ```
+  MIT License
+
+  Copyright (c) magpie-community
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+  ```
+
 ## 二、官方文档与官方客户端（非代码借鉴）
 
 | 来源 | 用途 | 位置 |

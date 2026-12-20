@@ -193,6 +193,7 @@ curl http://127.0.0.1:8790/v1/models
 | `Copilot/` | `copilot/`、`github-copilot/` | GitHub Copilot | — |
 | `MiniMax/` | `minimax/`、`minimax-code/` | MiniMax | — |
 | `ZCode/` | `zcode/`、`z-code/`、`bigmodel/` | ZCode | — |
+| `Qoder/` | `qoder/`、`qoder-cn/` | Qoder | — |
 | `豆包工作/` | `doubaowork/`、`doubao-work/` | 豆包工作 | — |
 | `<自定义标签>/` | — | 自定义供应商 | — |
 
@@ -432,6 +433,7 @@ trae-global/qwen-max            →  字节国外/qwen-max
 | `minimax` | MiniMax | `agent.minimax.cn`（Coding Plan） | MiniMax 自己的 OAuth 设备流（PKCE S256，client `mcode-public`）；聊天是 **Anthropic Messages**，由 `OpenAiAnthropic` 双向转换；`x-api-key` 填占位值 `sk-xxx`（真鉴权在 Bearer）；`Accept-Encoding: identity` 必填（上游会把整轮 gzip 到末尾才 flush）；**refresh_token 一次性**，续期必须串行且成功即落盘 |
 | `zcode` | ZCode | `z.ai` / `bigmodel.cn`（GLM Coding Plan） | 登录走 ZCode 自己的 CLI OAuth（`/api/v1/oauth/cli/init` + `poll`，Bearer 是一次性随机 hex + 固定 `X-Device-Mid`）；三个登录入口（Z.ai 国际 / Z.ai 国内 / BigModel）对应两套账号体系；换出的是**一把标准 Anthropic API Key**（`<id>.<secret>`），BigModel 已关闭 `/copy/{id}` 时改走短期 PAT（默认 1 小时，到期前 2 分钟自动续换并落盘）；对话是 Anthropic Messages，由 `OpenAiAnthropic` 双向转换 |
 | `doubaowork` | 豆包工作 | `www.doubao.com` | **与 `doubao`（豆包APP）是两套独立接口**：这家打网页的 `/alice/...` + `/passport/...`，纯 Cookie 会话（`sessionid` / `sessionid_ss`）；上游只接受**一条文本消息**，所以整段对话序列化进 prompt，工具调用靠 prompt 约定 + 本地解析桥接回 OpenAI `tool_calls`；响应是 patch 型事件流（`STREAM_CHUNK` 的 `patch_op`），由 `DoubaoWorkStream` 按块状态还原成文本增量；支持图片（四步上传到火山 ImageX/TOS）；签到只能在电脑客户端完成，这里只读状态不代签 |
+| `qoder` | Qoder | `qoder.cn` / `gateway.qoder.com.cn`（国内站） | **只做国内站**（国际站 `qoder.com` 在部分网络被解析到 `28.0.0.0/8`，TLS 建不起来）；登录是设备流（PKCE S256 + nonce + machineId），产出 deviceToken 后**尽量**换 jobToken，换不到就退回用 deviceToken 直接聊天；gateway 上每个请求都要 **COSY 签名**（AES-128-CBC 加密用户信息 + RSA-1024 包裹 AES key + `md5(payload‖key‖ts‖body‖path)`），请求体还要过一次自定义 base64 变体（`$` 补齐 + 首尾各 1/3 对调）；对话是「信封套信封」的 SSE（外层 `{body,statusCodeValue}`，内层才是 chunk）；**10605 排队码优先于登录过期**（挂在 403 上时判登录过期会白烧一次性续期令牌）；签到走奖励活动接口（旧每日签到上游已停用） |
 | `meoo` | 秒悟 | `meoo.com` | 应用内 WebView 直接打开**阿里云官方 SSO 页面**，用户在网页里自己完成手机号登录，App 只在成功后取回会话 Cookie（不再代发短信 / 自拼 passport URL / 维护隐藏 WebView 两套会话）；凭据是 4 个核心 Cookie，**会话与 `__meeo_device_id__` 强绑定，device_id 不符即吊销且不可恢复**（多账号顶号的根因）；已按「每次登录分配独立 device_id + 旧会话覆盖为占位值」处理，多账号互不顶号（见 [docs/18](docs/18.登录接口对齐与实测矩阵.md)）；另支持手动粘贴 Cookie；Agent 平台，双线路（侧问不扣积分 / 完整 Agent 扣积分）；`projectId` 传项目 `url_id` |
 
 **各家的坑：**
@@ -443,6 +445,7 @@ trae-global/qwen-max            →  字节国外/qwen-max
 - **商汤** — 响应外层是 `{"status":..., "data":...}`；字段用标准名（不认 `max_new_tokens`）
 - **GitHub Copilot** — Copilot token 只有 30 分钟，续期靠 GitHub token；403/429 时按 `Retry-After` / `X-Ratelimit-Reset` 算冷却（风控类 403 冷却 1 小时），冷却期内不再打 GitHub，否则会把账号撞成 permanently blocked
 - **ZCode** — 换出来的 API Key 只能花 GLM Coding Plan，花不到 ZCode 赠送的额度（那条挂在会话 JWT 上，走 `zcode.z.ai/api/v1/zcode-plan/anthropic`）；`api.z.ai` 在国内部分网络会 TLS 握手就断，所以登录时会探测一次可达基址并记进凭证；BigModel 自 2025-12-03 关闭 `/copy/{id}`（一律 403），只能走短期 PAT
+- **Qoder** — 排队码 `10605` 会挂在 400/403 上，**必须先判它再判登录过期**（refresh token 一次性，误判等于白花一个）；目录只认 `enable` 的 boolean false（字符串 `"false"` 按上游客户端的真值语义是「开着」）；额度分三轮花（套餐 / 附加 / 团队共享），**三个池同时见底才算没额度**；`auto` / `default` 是上游自己的路由键，不能当模型 key 下发
 - **豆包工作** — 与豆包APP 完全不同的接口与鉴权，别混用；单条消息上限 262144 字符，超了按三级降级裁剪（历史条数 → 单条长度 → 只留最后一条）；免费额度用尽时上游把提示**当成正常回复正文**推下来，要按句式识别并转成 429；签到网页接口一律 `710010702` 拒绝，只读不代签
 - **MiniMax** — `refresh_token` **一次性**：同一个 token 用第二次会 `invalid_grant` 直接登出账号，所以续期串行 + 成功立刻落盘；续期结果不确定（已发字节但没读到响应）按「已消费」处理，不再重试；签到走另一套签名接口（`agent.minimaxi.com`，`yy` + `x-signature` 双 MD5），不是聊天用的 `agent.minimax.cn`
 - **Cline** — 免费池靠 `X-CLIENT-TYPE: cline-sdk` 这道产品面校验（缺了 403、写成 `cline-cli` 会 500）；令牌带 `workos:` 前缀，去掉就 401；`cline-pass/` 要订阅，没订阅的账号会 403 `ENTITLEMENT_ERROR`
