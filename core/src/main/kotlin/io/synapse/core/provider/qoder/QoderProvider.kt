@@ -29,6 +29,7 @@ import io.synapse.core.provider.isStreamingBody
 import io.synapse.core.provider.requestedModelOf
 import io.synapse.core.util.HttpSupport
 import io.synapse.core.util.NetworkErrorText
+import io.synapse.core.util.arrayOrNull
 import io.synapse.core.util.bodySnippet
 import io.synapse.core.util.objOrNull
 import io.synapse.core.util.stringOrNull
@@ -157,111 +158,271 @@ class QoderProvider(
         }
 
         val maxTokens = QoderProtocol.payloadLimit(openAi)
-        val body = QoderProtocol.buildRequest(openAi, credential, modelKey, entry, maxTokens)
-        val wire = QoderCrypto.encodeBody(body.toString())
         val modelSource = QoderCatalog.modelSource(entry)
+        // 测速探针只给 20 秒排队预算，正常对话 180 秒（对齐上游 queueWait 的 ownsContext 分支）
+        val queueBudgetMs = if (isProbeRequest(openAi)) PROBE_QUEUE_BUDGET_MS else QUEUE_BUDGET_MS
+        val queueDeadline = nowMillis() + queueBudgetMs
+        var queueWaited = 0
+        // 第一次被排队的时间：释放队列租约时要上报「排了多久」，不是「刚等完」的 0 毫秒
+        var queueBeganAt = 0L
 
-        val headers = QoderCrypto.chatHeaders(credential, wire, modelKey, modelSource, nowMillis())
+        while (true) {
+            val body = QoderProtocol.buildRequest(openAi, credential, modelKey, entry, maxTokens)
+            val wire = QoderCrypto.encodeBody(body.toString())
+            val headers = QoderCrypto.chatHeaders(credential, wire, modelKey, modelSource, nowMillis())
 
-        val conn = try {
-            HttpSupport.openWithHeaders(
-                url = QoderCrypto.CHAT_URL,
-                method = "POST",
-                connectTimeoutMs = CONNECT_TIMEOUT_MS,
-                readTimeoutMs = READ_TIMEOUT_MS,
-                body = wire,
-            ) { connection ->
-                for ((key, value) in headers) connection.setRequestProperty(key, value)
-                connection.setRequestProperty("User-Agent", "Qoder")
+            val conn = try {
+                HttpSupport.openWithHeaders(
+                    url = QoderCrypto.CHAT_URL,
+                    method = "POST",
+                    connectTimeoutMs = CONNECT_TIMEOUT_MS,
+                    readTimeoutMs = READ_TIMEOUT_MS,
+                    body = wire,
+                ) { connection ->
+                    for ((key, value) in headers) connection.setRequestProperty(key, value)
+                    connection.setRequestProperty("User-Agent", "Qoder")
+                }
+            } catch (e: Exception) {
+                hooks.onLog("Qoder 请求异常：${NetworkErrorText.logText(e, HOST)}")
+                return FailedChatCall(0, NetworkErrorText.describe(e, HOST))
             }
-        } catch (e: Exception) {
-            hooks.onLog("Qoder 请求异常：${NetworkErrorText.logText(e, HOST)}")
-            return FailedChatCall(0, NetworkErrorText.describe(e, HOST))
-        }
 
-        val status = try {
-            conn.responseCode
-        } catch (e: Exception) {
-            conn.disconnect()
-            hooks.onLog("Qoder 请求异常：${NetworkErrorText.logText(e, HOST)}")
-            return FailedChatCall(0, NetworkErrorText.describe(e, HOST))
-        }
+            val status = try {
+                conn.responseCode
+            } catch (e: Exception) {
+                conn.disconnect()
+                hooks.onLog("Qoder 请求异常：${NetworkErrorText.logText(e, HOST)}")
+                return FailedChatCall(0, NetworkErrorText.describe(e, HOST))
+            }
 
-        if (status !in 200..299) {
-            val errorText = runCatching { HttpSupport.readLimited(conn.errorStream, QoderFailure.MAX_ERROR_BYTES) }
-                .getOrDefault("")
-            val contentType = conn.contentType.orEmpty()
-            conn.disconnect()
-            val refusal = QoderFailure.classify(status, errorText)
-            if (refusal.maxTokensCap > 0) QoderFailure.rememberCap(modelKey, refusal.maxTokensCap)
-            // 排队：顺手把这次占的坑释放掉，别让账号一直卡在队里
-            if (refusal.queued) {
-                QoderApi.releaseQueueLease(
-                    credential,
-                    body.stringOrNull("request_set_id").orEmpty(),
-                    modelKey,
-                    nowMillis(),
+            if (status !in 200..299) {
+                val errorText = runCatching { HttpSupport.readLimited(conn.errorStream, QoderFailure.MAX_ERROR_BYTES) }
+                    .getOrDefault("")
+                val contentType = conn.contentType.orEmpty()
+                conn.disconnect()
+                val refusal = QoderFailure.classify(status, errorText)
+                if (refusal.maxTokensCap > 0) QoderFailure.rememberCap(modelKey, refusal.maxTokensCap)
+                val requestSetId = body.stringOrNull("request_set_id").orEmpty()
+                if (refusal.queued) {
+                    if (queueBeganAt == 0L) queueBeganAt = nowMillis()
+                    // 10605 排队：轮询 queue/status 直到就绪，然后重发（重发会自动换新的 request_id）
+                    if (queueWaited < MAX_QUEUE_WAITS && nowMillis() < queueDeadline) {
+                        val ready = waitForQueue(
+                            credential = credential,
+                            requestSetId = requestSetId,
+                            modelKey = refusal.queueModelKey.ifEmpty { modelKey },
+                            queueType = refusal.queueType,
+                            requestId = body.stringOrNull("request_id").orEmpty(),
+                            sessionId = body.stringOrNull("session_id").orEmpty(),
+                            firstRetryAfterSeconds = refusal.retryAfterSeconds,
+                            deadlineMs = queueDeadline,
+                        )
+                        if (ready) {
+                            queueWaited++
+                            hooks.onLog("Qoder 排队就绪，重发请求（第 $queueWaited 次）")
+                            continue
+                        }
+                    }
+                    // 等不到就释放这次占的排队位，别让账号一直卡在队里
+                    QoderApi.releaseQueueLease(
+                        credential,
+                        requestSetId,
+                        refusal.queueModelKey.ifEmpty { modelKey },
+                        queueBeganAt.takeIf { it > 0L } ?: nowMillis(),
+                    )
+                }
+                hooks.onLog("Qoder 拒绝（HTTP $status，code=${refusal.code}）：${refusal.message}")
+                return FailedChatCall(
+                    refusal.status,
+                    errorJson(refusal, contentType.ifEmpty { "text/plain" }),
                 )
             }
-            hooks.onLog("Qoder 拒绝（HTTP $status，code=${refusal.code}）：${refusal.message}")
-            return FailedChatCall(
-                refusal.status,
-                errorJson(refusal, contentType.ifEmpty { "text/plain" }),
-            )
-        }
 
-        val contentType = conn.contentType.orEmpty().lowercase(Locale.ROOT)
-        // 上游偶尔回 JSON 而不是 SSE（例如直接给一段报错）
-        if (contentType.contains("application/json") && !contentType.contains("event-stream")) {
-            val text = runCatching { HttpSupport.readLimited(conn.inputStream) }.getOrDefault("")
-            conn.disconnect()
-            val refusal = QoderFailure.classify(502, text)
-            return FailedChatCall(refusal.status, errorJson(refusal, contentType))
-        }
+            val contentType = conn.contentType.orEmpty().lowercase(Locale.ROOT)
+            // 上游偶尔回 JSON 而不是 SSE（例如直接给一段报错）
+            if (contentType.contains("application/json") && !contentType.contains("event-stream")) {
+                val text = runCatching { HttpSupport.readLimited(conn.inputStream) }.getOrDefault("")
+                conn.disconnect()
+                val refusal = QoderFailure.classify(502, text)
+                return FailedChatCall(refusal.status, errorJson(refusal, contentType))
+            }
 
-        // 我们显式要了 identity，但上游偶尔仍会 gzip：包一层解压，别让解析器读到二进制
-        val rawStream = conn.inputStream
-        val encoding = conn.contentEncoding.orEmpty().trim().lowercase(Locale.ROOT)
-        val upstreamStream = if (encoding == "gzip" || encoding == "x-gzip") {
-            java.util.zip.GZIPInputStream(rawStream)
-        } else {
-            rawStream
-        }
-
-        val stream = QoderStream(
-            upstream = upstreamStream,
-            requestedModel = requestedModel.ifEmpty { modelKey },
-            originalBody = openAi,
-            onUsage = { usage -> hooks.onVerbose("qoder-usage", usage.toString()) },
-            onFinish = { clean -> if (!clean) hooks.onLog("Qoder 本轮未正常收尾") },
-        )
-
-        return try {
-            if (streaming) {
-                StreamingChatCall(status, stream) { conn.disconnect() }
+            // 我们显式要了 identity，但上游偶尔仍会 gzip：包一层解压，别让解析器读到二进制
+            val rawStream = conn.inputStream
+            val encoding = conn.contentEncoding.orEmpty().trim().lowercase(Locale.ROOT)
+            val upstreamStream = if (encoding == "gzip" || encoding == "x-gzip") {
+                java.util.zip.GZIPInputStream(rawStream)
             } else {
+                rawStream
+            }
+
+            val stream = QoderStream(
+                upstream = upstreamStream,
+                requestedModel = requestedModel.ifEmpty { modelKey },
+                originalBody = openAi,
+                onUsage = { usage -> hooks.onVerbose("qoder-usage", usage.toString()) },
+                onFinish = { clean -> if (!clean) hooks.onLog("Qoder 本轮未正常收尾") },
+            )
+
+            try {
+                if (streaming) {
+                    return StreamingChatCall(status, stream) { conn.disconnect() }
+                }
                 val aggregated = try {
                     OpenAiSseAggregator.aggregate(stream, requestedModel.ifEmpty { modelKey })
                 } finally {
                     conn.disconnect()
                 }
                 if (OpenAiSseAggregator.isEmptyCompletion(aggregated)) {
-                    StreamFailureChatCall(status, UpstreamError(ErrorKind.CLIENT, "Qoder 返回了空回答"))
-                } else {
-                    AggregatedChatCall(status, aggregated)
+                    return StreamFailureChatCall(status, UpstreamError(ErrorKind.CLIENT, "Qoder 返回了空回答"))
+                }
+                return AggregatedChatCall(status, aggregated)
+            } catch (failure: QoderStreamFailure) {
+                conn.disconnect()
+                // 10605 排队也可能包在 SSE 信封里（HTTP 200 但 statusCodeValue=10605），同样等队列就绪后重发
+                if (failure.refusal.queued) {
+                    if (queueBeganAt == 0L) queueBeganAt = nowMillis()
+                    hooks.onLog("Qoder 流内排队（code=${failure.refusal.code}）：${failure.refusal.message}")
+                    val requestSetId = body.stringOrNull("request_set_id").orEmpty()
+                    if (queueWaited < MAX_QUEUE_WAITS && nowMillis() < queueDeadline) {
+                        val ready = waitForQueue(
+                            credential = credential,
+                            requestSetId = requestSetId,
+                            modelKey = failure.refusal.queueModelKey.ifEmpty { modelKey },
+                            queueType = failure.refusal.queueType,
+                            requestId = body.stringOrNull("request_id").orEmpty(),
+                            sessionId = body.stringOrNull("session_id").orEmpty(),
+                            firstRetryAfterSeconds = failure.refusal.retryAfterSeconds,
+                            deadlineMs = queueDeadline,
+                        )
+                        if (ready) {
+                            queueWaited++
+                            hooks.onLog("Qoder 排队就绪，重发请求（第 $queueWaited 次）")
+                            continue
+                        }
+                    }
+                    QoderApi.releaseQueueLease(
+                        credential,
+                        requestSetId,
+                        failure.refusal.queueModelKey.ifEmpty { modelKey },
+                        queueBeganAt.takeIf { it > 0L } ?: nowMillis(),
+                    )
+                }
+                return StreamFailureChatCall(failure.refusal.status, QoderFailure.toUpstreamError(failure.refusal))
+            } catch (e: Exception) {
+                conn.disconnect()
+                hooks.onLog("Qoder 流解析异常：${NetworkErrorText.logText(e, HOST)}")
+                return StreamFailureChatCall(
+                    status,
+                    UpstreamError(ErrorKind.CLIENT, "Qoder 响应解析失败：${e.message.orEmpty().take(160)}"),
+                )
+            }
+        }
+    }
+
+    /**
+     * 10605 排队等待（对齐上游 queueWait）。
+     *
+     * 轮询 `queue/status`：`isQueued == false && serviceAvailable != false` 即就绪，
+     * 返回 true 让调用方重发请求；超时 / 状态不可读 / 队列卡死返回 false。
+     */
+    private fun waitForQueue(
+        credential: QoderCredential,
+        requestSetId: String,
+        modelKey: String,
+        queueType: String,
+        requestId: String,
+        sessionId: String,
+        firstRetryAfterSeconds: Int,
+        deadlineMs: Long,
+    ): Boolean {
+        var activeModel = modelKey
+        var activeType = queueType
+        var waitSeconds = if (firstRetryAfterSeconds > 0) firstRetryAfterSeconds.toDouble() else 30.0
+        var asked = false
+        var failures = 0
+        var lastStuckKey = ""
+        var stuckSince = nowMillis()
+        while (true) {
+            val now = nowMillis()
+            if (now >= deadlineMs) return false
+            if (asked) {
+                val pauseMs = minOf(30_000L, maxOf(500L, (waitSeconds * 1000).toLong()))
+                if (now + pauseMs >= deadlineMs) return false
+                try {
+                    Thread.sleep(pauseMs)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return false
                 }
             }
-        } catch (failure: QoderStreamFailure) {
-            conn.disconnect()
-            StreamFailureChatCall(failure.refusal.status, QoderFailure.toUpstreamError(failure.refusal))
-        } catch (e: Exception) {
-            conn.disconnect()
-            hooks.onLog("Qoder 流解析异常：${NetworkErrorText.logText(e, HOST)}")
-            StreamFailureChatCall(
-                status,
-                UpstreamError(ErrorKind.CLIENT, "Qoder 响应解析失败：${e.message.orEmpty().take(160)}"),
+            asked = true
+            if (nowMillis() >= deadlineMs) return false
+            val state = try {
+                QoderApi.queueStatus(credential, requestSetId, activeModel, activeType, requestId, sessionId)
+            } catch (e: Exception) {
+                hooks.onLog("Qoder 队列状态查询异常：${e.message.orEmpty().take(160)}")
+                if (++failures >= 3) return false
+                waitSeconds = 30.0
+                continue
+            }
+            if (state == null) {
+                hooks.onLog("Qoder 队列状态不可读（model=$activeModel，requestSetId=${requestSetId.take(8)}…）")
+                return false
+            }
+            hooks.onLog(
+                "Qoder 队列状态：isQueued=${state.isQueued} serviceAvailable=${state.serviceAvailable} " +
+                    "retryAfter=${state.retryAfterSeconds} count=${state.queueCount} " +
+                    "type=${state.queueType} sub=${state.subCode}",
             )
+            failures = 0
+            if (state.modelKey.isNotEmpty()) activeModel = state.modelKey
+            if (state.queueType.isNotEmpty()) activeType = state.queueType
+            waitSeconds = if (state.retryAfterSeconds > 0) state.retryAfterSeconds else 30.0
+            val fingerprint = state.stuckFingerprint()
+            val checkedAt = nowMillis()
+            if (fingerprint.isEmpty() || fingerprint != lastStuckKey) {
+                lastStuckKey = fingerprint
+                stuckSince = checkedAt
+            } else if (!state.ready && checkedAt - stuckSince >= STUCK_LIMIT_MS) {
+                return false
+            }
+            if (state.ready) {
+                if (state.retryAfterSeconds > 0) {
+                    val postPause = minOf(30_000L, maxOf(500L, (state.retryAfterSeconds * 1000).toLong()))
+                    if (nowMillis() + postPause >= deadlineMs) return false
+                    try {
+                        Thread.sleep(postPause)
+                    } catch (e: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return false
+                    }
+                }
+                return nowMillis() < deadlineMs
+            }
+            if (!state.waiting) return false
+            // p4 队列的这个组合会被上游冻在队里（等再久也不会动），直接返回
+            if (activeType.equals("p4", ignoreCase = true) &&
+                state.subCode.equals("RESOURCE_LIMIT", ignoreCase = true) &&
+                state.queueCount in 0..1 &&
+                state.retryAfterSeconds >= 60.0
+            ) {
+                return false
+            }
         }
+    }
+
+    /**
+     * 是否是 [io.synapse.core.gateway.probeModelLatency] 发的对话探针：
+     * 单条 user `ping`，不带 max_tokens / tools。
+     */
+    private fun isProbeRequest(openAi: JsonObject): Boolean {
+        if (openAi.has("max_tokens") || openAi.has("max_completion_tokens") || openAi.has("tools")) return false
+        val messages = openAi.arrayOrNull("messages") ?: return false
+        if (messages.size() != 1) return false
+        val message = messages.get(0)?.takeIf { it.isJsonObject }?.asJsonObject ?: return false
+        if (message.stringOrNull("role").orEmpty() != "user") return false
+        return message.stringOrNull("content").orEmpty() == "ping"
     }
 
     /**
@@ -567,5 +728,17 @@ class QoderProvider(
 
         /** 手工导入的凭证按 24 小时有效期算（上游没给，只能保守估）。 */
         private const val DEFAULT_IMPORT_TTL_MS = 24L * 60 * 60 * 1000
+
+        /** 单次对话请求的排队等待预算（对齐上游 180 秒）。 */
+        private const val QUEUE_BUDGET_MS = 180_000L
+
+        /** 测速探针的排队等待预算（对齐上游 ownsContext 的 20 秒）。 */
+        private const val PROBE_QUEUE_BUDGET_MS = 20_000L
+
+        /** 一轮请求最多等几次队列就绪（对齐上游 queueWaited < 10）。 */
+        private const val MAX_QUEUE_WAITS = 10
+
+        /** 队列状态长时间不变（卡死）的判定阈值（对齐上游 5 分钟）。 */
+        private const val STUCK_LIMIT_MS = 5 * 60 * 1000L
     }
 }

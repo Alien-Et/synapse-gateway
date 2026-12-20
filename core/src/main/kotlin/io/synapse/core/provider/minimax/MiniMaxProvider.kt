@@ -369,10 +369,29 @@ class MiniMaxProvider(
             detail = "MiniMax 登录态已过期且续期失败，请重新登录",
         )
         val payload = try {
-            MiniMaxApi.allowance(token)
+            MiniMaxApi.allowance(token) { hooks.onLog("MiniMax 额度：$it") }
         } catch (e: Exception) {
             return CreditInfo(0, known = false, detail = NetworkErrorText.describe(e, HOST))
-        } ?: return CreditInfo(0, known = false, detail = "上游未返回可解析的额度字段")
+        }
+        if (payload == null) {
+            // 没有 Token Plan / Coding Plan 订阅的账号：两条 remains 接口都查不到额度，
+            // 可用额度来自账号积分（签名接口 /minimax-cloud/api/v1/credit/details）。
+            val credits = try {
+                MiniMaxApi.credits(token, credential.userId)
+            } catch (e: Exception) {
+                hooks.onLog("MiniMax 积分查询异常：${NetworkErrorText.logText(e, HOST)}")
+                null
+            }
+            if (credits != null) {
+                val (left, total) = credits
+                return CreditInfo(
+                    balance = left,
+                    known = true,
+                    detail = if (total > 0) "积分 $left / $total" else "积分 $left",
+                )
+            }
+            return CreditInfo(0, known = false, detail = "上游未返回可解析的额度字段")
+        }
         val remains = payload.arrayOrNull("model_remains") ?: return CreditInfo(0, known = false, detail = "额度响应缺少 model_remains")
         val parts = ArrayList<String>()
         var minPercent: Long? = null

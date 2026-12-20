@@ -1,5 +1,6 @@
 package io.synapse.core.provider.minimax
 
+import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import io.synapse.core.util.HttpSupport
@@ -9,6 +10,8 @@ import io.synapse.core.util.longOrNull
 import io.synapse.core.util.objOrNull
 import io.synapse.core.util.stringOrNull
 import java.io.InterruptedIOException
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.net.ConnectException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLHandshakeException
@@ -127,8 +130,13 @@ internal object MiniMaxApi {
         return result
     }
 
-    /** 额度：Coding Plan 的剩余百分比（主路径 `token_plan/remains_percent`）。 */
-    fun allowance(accessToken: String): JsonObject? {
+    /**
+     * 额度：Coding Plan 的剩余百分比（主路径 `token_plan/remains_percent`）。
+     *
+     * [log] 会收到每条路径的失败原因（HTTP 状态 / 业务码 / 响应摘要），
+     * 排查「上游未返回可解析的额度字段」时看运行日志就知道是哪一步。
+     */
+    fun allowance(accessToken: String, log: (String) -> Unit = {}): JsonObject? {
         val paths = listOf(
             "/backend/account/token_plan/remains_percent",
             "/v1/api/openplatform/coding_plan/remains",
@@ -138,16 +146,100 @@ internal object MiniMaxApi {
                 "Accept" to "application/json",
                 "Authorization" to "Bearer $accessToken",
             )
-            val (status, text) = runCatching {
+            val response = try {
                 get("${MiniMaxProvider.ALLOWANCE_BASE}$path", headers, connectTimeoutMs = 5000, readTimeoutMs = 5000)
-            }.getOrNull() ?: continue
-            if (status != 200) continue
-            val body = runCatching { JsonParser.parseString(text).asJsonObject }.getOrNull() ?: continue
+            } catch (e: Exception) {
+                log("$path 请求异常：${e.javaClass.simpleName} ${e.message.orEmpty()}")
+                continue
+            }
+            val (status, text) = response
+            if (status != 200) {
+                log("$path HTTP $status：${text.take(200)}")
+                continue
+            }
+            val body = runCatching { JsonParser.parseString(text).asJsonObject }.getOrNull()
+            if (body == null) {
+                log("$path 响应不是 JSON：${text.take(200)}")
+                continue
+            }
             val base = body.objOrNull("base_resp")
-            if (base != null && (base.longOrNull("status_code") ?: 0L) != 0L) continue
+            if (base != null && (base.longOrNull("status_code") ?: 0L) != 0L) {
+                log("$path 业务错误：${text.take(200)}")
+                continue
+            }
             if (body.arrayOrNull("model_remains")?.size() ?: 0 > 0) return body
+            log("$path 响应缺少 model_remains：${text.take(200)}")
         }
         return null
+    }
+
+    /**
+     * 积分余额（`/minimax-cloud/api/v1/credit/details`，签名接口）。
+     *
+     * 没有 Token Plan / Coding Plan 订阅的账号，两条 `remains` 接口都查不到额度
+     * （一条只回 `base_resp`，另一条回 2062 `no active token plan subscription`），
+     * 此时可用额度来自账号积分：把未过期、`credit_type` 为 1 / 2 的明细
+     * `remaining_amount` 求和。
+     *
+     * 返回 `剩余积分 to 总积分`；分页或解析不完整时返回 null（不拿半截数字充数）。
+     */
+    fun credits(accessToken: String, userId: String): Pair<Long, Long>? {
+        val now = System.currentTimeMillis()
+        var uid = userId.trim()
+        if (uid.isEmpty()) {
+            uid = fetchIdentity(accessToken)?.userId.orEmpty()
+            if (uid.isEmpty()) return null
+        }
+        var remaining = BigDecimal.ZERO
+        var total = BigDecimal.ZERO
+        var expected = -1
+        var collected = 0
+        val seen = HashSet<String>()
+        for (page in 1..10) {
+            val path = "/minimax-cloud/api/v1/credit/details?page_number=$page&page_size=20&include_expired=true"
+            val response = signedGet(path, accessToken, uid) ?: return null
+            if (response.status != 200) return null
+            val body = response.body ?: return null
+            if (!businessOk(body)) return null
+            val ledger = body.objOrNull("data") ?: body
+            val totalCount = ledger.longOrNull("total_count") ?: return null
+            val rows = ledger.arrayOrNull("details") ?: return null
+            if (rows.size() > 20) return null
+            if (expected >= 0 && totalCount.toInt() != expected) return null
+            expected = totalCount.toInt()
+            if (rows.size() > 0 && !seen.add(rows.toString())) return null
+            for (element in rows) {
+                val row = element.asObjectOrNull() ?: return null
+                val kind = row.longOrNull("credit_type") ?: return null
+                if (kind != 1L && kind != 2L) continue
+                val expire = row.longOrNull("expire_at_ms") ?: return null
+                if (expire <= now) continue
+                val granted = amountOf(row.get("granted_amount"), clampNegative = false) ?: return null
+                val left = amountOf(row.get("remaining_amount"), clampNegative = true) ?: return null
+                remaining = remaining.add(left.min(granted))
+                total = total.add(granted)
+            }
+            collected += rows.size()
+            if (collected >= expected) {
+                return remaining.setScale(0, RoundingMode.DOWN).toLong() to
+                    total.setScale(0, RoundingMode.DOWN).toLong()
+            }
+            if (rows.size() == 0) return null
+        }
+        return null
+    }
+
+    /** 积分金额：字符串或数字；缺失或非法返回 null。负数只在 [clampNegative] 时归零。 */
+    private fun amountOf(raw: JsonElement?, clampNegative: Boolean): BigDecimal? {
+        val primitive = raw?.takeIf { it.isJsonPrimitive }?.asJsonPrimitive ?: return null
+        val text = runCatching { primitive.asString }.getOrNull()?.replace(",", "")?.trim() ?: return null
+        if (!text.matches(Regex("-?[0-9]+(?:\\.[0-9]+)?"))) return null
+        val value = runCatching { BigDecimal(text) }.getOrNull() ?: return null
+        if (value.signum() < 0) {
+            if (!clampNegative) return null
+            return BigDecimal.ZERO
+        }
+        return value
     }
 
     // ------------------------------------------------------------------ 签名请求

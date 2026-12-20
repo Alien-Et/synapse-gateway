@@ -136,7 +136,7 @@ class ZCodeProvider(
         markSession(anthropic, credential)
         val conn = try {
             HttpSupport.open(
-                url = credential.base.trimEnd('/') + "/messages",
+                url = ZCodeApi.anthropicBaseOf(credential.base) + "/v1/messages",
                 method = "POST",
                 headers = chatHeaders(key),
                 body = anthropic.toString(),

@@ -115,13 +115,24 @@ fun DoubaoWorkLoginDialog(
                                 progress = 1f
                             }
 
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: android.webkit.WebResourceError?,
+                            ) {
+                                if (request?.isForMainFrame != true) return
+                                statusText = "网页加载失败（${error?.errorCode ?: -1}）"
+                            }
+
                             override fun shouldOverrideUrlLoading(
                                 view: WebView?,
                                 request: WebResourceRequest?,
                             ): Boolean {
-                                val url = request?.url?.toString().orEmpty()
-                                // 只放行 doubao.com，其它域名（下载 App / 第三方登录）一律拦下
-                                return !url.contains("doubao.com")
+                                val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                                // http(s) 全部放行：登录会经过 passport / sso 等多个跳转，
+                                // 按域名白名单拦截会把登录跳转拦下来变成白屏。
+                                // 只拦唤起外部 App 的非 http(s) scheme（intent:// / market:// 等）。
+                                return scheme != "http" && scheme != "https"
                             }
                         }
                         webChromeClient = object : android.webkit.WebChromeClient() {

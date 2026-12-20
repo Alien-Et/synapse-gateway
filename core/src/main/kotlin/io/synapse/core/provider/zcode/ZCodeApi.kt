@@ -57,6 +57,12 @@ internal object ZCodeApi {
     /** BigModel 国内站 Coding Plan 的 Anthropic/OpenAI 基址。 */
     const val BIGMODEL_BASE = "$BIGMODEL_API/api/coding/paas/v4"
 
+    /** Z.ai 国际站的 Anthropic Messages 基址（拼 `/v1/messages`）。 */
+    const val ZAI_ANTHROPIC_BASE = "$ZAI_API/api/anthropic"
+
+    /** BigModel 国内站的 Anthropic Messages 基址（拼 `/v1/messages`）。 */
+    const val BIGMODEL_ANTHROPIC_BASE = "https://open.bigmodel.cn/api/anthropic"
+
     /** 伪装成官方客户端用的版本号；UA 与 `clientVersion` 都取它，两处必须一致。 */
     const val APP_VERSION = "4.0.0"
 
@@ -102,6 +108,18 @@ internal object ZCodeApi {
 
     /** 站点展示名（错误提示里用）。 */
     fun siteName(site: String): String = if (site == SITE_BIGMODEL) "BigModel" else "Z.ai"
+
+    /**
+     * 凭证里存的是 OpenAI 兼容 base（`/api/coding/paas/v4`，`/models` 走它），
+     * 而 Anthropic Messages 走另一条路径 `/api/anthropic/v1/messages`。
+     *
+     * 实测 `bigmodel.cn/api/coding/paas/v4/messages` 在带有效凭证时会 404
+     * （Spring 报 `path: /v4/messages`），所以对话必须换成 Anthropic 专属基址。
+     */
+    fun anthropicBaseOf(base: String): String {
+        val normalized = base.trim().trimEnd('/')
+        return if (normalized.contains("bigmodel.cn")) BIGMODEL_ANTHROPIC_BASE else ZAI_ANTHROPIC_BASE
+    }
 
     /** 上游业务错误（带 HTTP 状态与业务码，供登录流程判断是不是终态）。 */
     class ZCodeServiceException(

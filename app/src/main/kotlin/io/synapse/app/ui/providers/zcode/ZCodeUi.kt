@@ -2,7 +2,8 @@ package io.synapse.app.ui.providers.zcode
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -67,6 +68,7 @@ object ZCodeUi : ProviderUi {
         )
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     override fun LoginEntry(accounts: List<AccountStatus>, actions: ProviderUiActions) {
         var site by rememberSaveable { mutableStateOf(SITE_BIGMODEL) }
@@ -76,7 +78,11 @@ object ZCodeUi : ProviderUi {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionCard(enterIndex = 0) {
                 SectionLabel("登录站点")
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                // 三个 chip 放不下一行时自动换行：窄屏上第三个曾被挤成一列竖排
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     ChoiceChip(text = "BigModel（推荐）", selected = site == SITE_BIGMODEL) {
                         site = SITE_BIGMODEL
                     }

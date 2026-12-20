@@ -68,6 +68,10 @@ internal object QoderFailure {
         val lapsed: Boolean = false,
         /** 报错里写明的 max_tokens 上限（0 = 没写）。 */
         val maxTokensCap: Int = 0,
+        /** 排队时上游队列给出的队列类型（如 `p4`），没有就是空串。 */
+        val queueType: String = "",
+        /** 排队时上游队列给出的模型 key（可能和请求的模型名不同），没有就是空串。 */
+        val queueModelKey: String = "",
     )
 
     private val RANGE = Regex("(?i)\\brange of max_tokens should be \\[\\s*(\\d+)\\s*,\\s*(\\d+)\\s*]")
@@ -201,13 +205,19 @@ internal object QoderFailure {
                 }?.takeIf { it > 0 && !it.isNaN() && !it.isInfinite() }?.let {
                     it.coerceAtMost(3600.0).let { v -> Math.ceil(v).toInt() }
                 } ?: 30
+                val qType = queue?.stringOrNull("queueType").orEmpty().trim()
+                val qModel = queue?.stringOrNull("modelKey").orEmpty().trim()
+                val subCode = queue?.stringOrNull("subCode").orEmpty().trim()
+                val diag = listOf(qType, subCode).filter { it.isNotEmpty() }.distinct().joinToString("，")
                 Refusal(
                     kind = ErrorKind.SOFT_RATE,
                     status = 503,
-                    message = "Qoder 排队中（该模型当前忙），约 $seconds 秒后自动恢复",
+                    message = "Qoder 排队中（该模型当前忙${if (diag.isEmpty()) "" else "，队列 $diag"}），约 $seconds 秒后自动恢复",
                     code = code,
                     retryAfterSeconds = seconds,
                     queued = true,
+                    queueType = qType,
+                    queueModelKey = qModel,
                 )
             }
             QUOTA.contains(code) || PAID_CONFIRM.contains(code) -> Refusal(

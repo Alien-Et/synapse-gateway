@@ -435,6 +435,7 @@ internal object QoderApi {
                 ?.let { runCatching { it.asInt }.getOrNull() } ?: -1,
             queueType = state.stringOrNull("queueType").orEmpty(),
             modelKey = state.stringOrNull("modelKey").orEmpty(),
+            subCode = state.stringOrNull("subCode").orEmpty(),
         )
     }
 
@@ -445,9 +446,16 @@ internal object QoderApi {
         val queueCount: Int,
         val queueType: String,
         val modelKey: String,
+        val subCode: String = "",
     ) {
         val ready: Boolean get() = isQueued == false && serviceAvailable != false
         val waiting: Boolean get() = isQueued == true || serviceAvailable == false
+
+        /** 卡死判定指纹：排队人数 > 1 说明队列在动，不算卡死。 */
+        fun stuckFingerprint(): String {
+            if (queueCount > 1) return ""
+            return "$isQueued|$serviceAvailable|$queueCount|$queueType|$subCode|$retryAfterSeconds"
+        }
     }
 
     private fun findQueueState(root: JsonObject): JsonObject? {
