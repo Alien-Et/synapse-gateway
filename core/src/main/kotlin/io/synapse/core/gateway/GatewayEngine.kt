@@ -108,10 +108,16 @@ internal val EN_ROUTE_PREFIXES = mapOf(
     "cline" to "cline",
     "doubao" to "doubao",
     "nova" to "doubao",
+    // 豆包工作（网页工作台）与豆包APP（App 端）是两套完全不同的接口，各占一个前缀
+    "doubaowork" to "doubaowork",
+    "doubao-work" to "doubaowork",
     "copilot" to "copilot",
     "github-copilot" to "copilot",
     "minimax" to "minimax",
     "minimax-code" to "minimax",
+    "zcode" to "zcode",
+    "z-code" to "zcode",
+    "bigmodel" to "zcode",
 )
 
 
@@ -140,11 +146,17 @@ internal val CN_ROUTE_PREFIXES = mapOf(
     "Cline" to "cline",
     // 豆包：无区域概念（store-region 只是存储节点），所以只有一个标签。
     "豆包" to "doubao",
+    "豆包工作" to "doubaowork",
     // GitHub Copilot（GitHub 官方设备流）。无区域概念，只有一个标签。
     "Copilot" to "copilot",
     "GitHub Copilot" to "copilot",
     // MiniMax Code（Coding Plan 订阅额度）。无区域概念。
     "MiniMax" to "minimax",
+    // ZCode（GLM Coding Plan 的官方编码通道）。三个登录入口共用一家 provider，
+    // 站点差异体现在凭证里，不拆成多个前缀。
+    "ZCode" to "zcode",
+    "智谱" to "zcode",
+    "GLM" to "zcode",
     // 秒悟（阿里云 oneday 账号的 Agent 平台）。无区域概念，只有「个人版」一个入口。
     "秒悟" to "meoo",
 )

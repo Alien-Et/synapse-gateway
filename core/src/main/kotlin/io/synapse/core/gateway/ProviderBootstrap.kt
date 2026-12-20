@@ -7,6 +7,7 @@ import io.synapse.core.provider.cline.ClineProvider
 import io.synapse.core.provider.codebuddy.CodeBuddyProvider
 import io.synapse.core.provider.copilot.CopilotProvider
 import io.synapse.core.provider.doubao.DoubaoProvider
+import io.synapse.core.provider.doubaowork.DoubaoWorkProvider
 import io.synapse.core.provider.loomy.LoomyProvider
 import io.synapse.core.provider.mcloud.MCloudProvider
 import io.synapse.core.provider.meoo.MeooProvider
@@ -15,6 +16,7 @@ import io.synapse.core.provider.raccoon.RaccoonProvider
 import io.synapse.core.provider.trae.TraeConstants
 import io.synapse.core.provider.trae.TraeProvider
 import io.synapse.core.provider.trae.TraeVersion
+import io.synapse.core.provider.zcode.ZCodeProvider
 
 /**
  * 内置供应商的登记处。
@@ -111,6 +113,13 @@ internal fun registerBuiltinProviders(engine: GatewayEngine) {
     )
 
     registry.register(
+        DoubaoWorkProvider(
+            hooks = engine.hooks,
+            nowMillis = { engine.now() },
+        ),
+    )
+
+    registry.register(
         CopilotProvider(
             hooks = engine.hooks,
             nowMillis = { engine.now() },
@@ -119,6 +128,13 @@ internal fun registerBuiltinProviders(engine: GatewayEngine) {
 
     registry.register(
         MiniMaxProvider(
+            hooks = engine.hooks,
+            nowMillis = { engine.now() },
+        ),
+    )
+
+    registry.register(
+        ZCodeProvider(
             hooks = engine.hooks,
             nowMillis = { engine.now() },
         ),

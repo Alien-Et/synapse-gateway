@@ -8,12 +8,14 @@ import io.synapse.app.ui.providers.codebuddy.CodeBuddyUi
 import io.synapse.app.ui.providers.copilot.CopilotUi
 import io.synapse.app.ui.providers.custom.CustomUi
 import io.synapse.app.ui.providers.doubao.DoubaoUi
+import io.synapse.app.ui.providers.doubaowork.DoubaoWorkUi
 import io.synapse.app.ui.providers.loomy.LoomyUi
 import io.synapse.app.ui.providers.mcloud.MCloudUi
 import io.synapse.app.ui.providers.meoo.MeooUi
 import io.synapse.app.ui.providers.minimax.MiniMaxUi
 import io.synapse.app.ui.providers.raccoon.RaccoonUi
 import io.synapse.app.ui.providers.trae.TraeUi
+import io.synapse.app.ui.providers.zcode.ZCodeUi
 
 /**
  * 供应商 UI 组件的登记处。
@@ -33,9 +35,11 @@ object ProviderUiRegistry {
         ChatGPTUi,
         ClineUi,
         DoubaoUi,
+        DoubaoWorkUi,
         MeooUi,
         CopilotUi,
         MiniMaxUi,
+        ZCodeUi,
     ).associateBy { it.id }
 
     private val customCache = ConcurrentHashMap<String, ProviderUi>()
