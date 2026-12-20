@@ -5,10 +5,12 @@ import io.synapse.core.provider.antigravity.AntigravityProvider
 import io.synapse.core.provider.chatgpt.ChatGPTProvider
 import io.synapse.core.provider.cline.ClineProvider
 import io.synapse.core.provider.codebuddy.CodeBuddyProvider
+import io.synapse.core.provider.copilot.CopilotProvider
 import io.synapse.core.provider.doubao.DoubaoProvider
 import io.synapse.core.provider.loomy.LoomyProvider
 import io.synapse.core.provider.mcloud.MCloudProvider
 import io.synapse.core.provider.meoo.MeooProvider
+import io.synapse.core.provider.minimax.MiniMaxProvider
 import io.synapse.core.provider.raccoon.RaccoonProvider
 import io.synapse.core.provider.trae.TraeConstants
 import io.synapse.core.provider.trae.TraeProvider
@@ -103,6 +105,20 @@ internal fun registerBuiltinProviders(engine: GatewayEngine) {
             fixedWindow = {
                 engine.providerSettings(DoubaoProvider.ID).option("fixedWindow", "true") != "false"
             },
+            hooks = engine.hooks,
+            nowMillis = { engine.now() },
+        ),
+    )
+
+    registry.register(
+        CopilotProvider(
+            hooks = engine.hooks,
+            nowMillis = { engine.now() },
+        ),
+    )
+
+    registry.register(
+        MiniMaxProvider(
             hooks = engine.hooks,
             nowMillis = { engine.now() },
         ),

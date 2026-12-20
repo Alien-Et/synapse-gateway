@@ -142,7 +142,13 @@ data class Route(val providerId: String, val model: String, val region: String? 
  * [region] 是创建本次授权所用的区域（区域型供应商）：轮询必须用同一个区域，
  * 否则会打到另一个站点、永远查不到这个 state。
  */
-data class BrowserLoginTicket(val loginUrl: String, val pollState: String = "", val region: String = "")
+data class BrowserLoginTicket(
+    val loginUrl: String,
+    val pollState: String = "",
+    val region: String = "",
+    /** 需要用户手动输入的设备授权码（GitHub 设备流）；空串表示授权页自带码或无需输码。 */
+    val userCode: String = "",
+)
 
 /** 模型探测结果：延迟（毫秒）与失败原因。 */
 data class ProbeResult(val latencyMs: Long, val error: String = "")

@@ -108,6 +108,10 @@ internal val EN_ROUTE_PREFIXES = mapOf(
     "cline" to "cline",
     "doubao" to "doubao",
     "nova" to "doubao",
+    "copilot" to "copilot",
+    "github-copilot" to "copilot",
+    "minimax" to "minimax",
+    "minimax-code" to "minimax",
 )
 
 
@@ -136,6 +140,11 @@ internal val CN_ROUTE_PREFIXES = mapOf(
     "Cline" to "cline",
     // 豆包：无区域概念（store-region 只是存储节点），所以只有一个标签。
     "豆包" to "doubao",
+    // GitHub Copilot（GitHub 官方设备流）。无区域概念，只有一个标签。
+    "Copilot" to "copilot",
+    "GitHub Copilot" to "copilot",
+    // MiniMax Code（Coding Plan 订阅额度）。无区域概念。
+    "MiniMax" to "minimax",
     // 秒悟（阿里云 oneday 账号的 Agent 平台）。无区域概念，只有「个人版」一个入口。
     "秒悟" to "meoo",
 )

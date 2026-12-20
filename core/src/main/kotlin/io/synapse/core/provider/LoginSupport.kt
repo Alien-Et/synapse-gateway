@@ -11,8 +11,13 @@ package io.synapse.core.provider
 /** WebView 回调型（Trae）：打开 [loginUrl]，授权后回调到 [callbackUrl]。 */
 data class WebLoginTicket(val id: String, val loginUrl: String, val callbackUrl: String)
 
-/** 设备授权型（WorkBuddy / CodeBuddy）：打开 [loginUrl]，按 [state] 轮询换取凭证。 */
-data class DeviceAuthTicket(val loginUrl: String, val state: String)
+/**
+ * 设备授权型（WorkBuddy / CodeBuddy / GitHub Copilot）：打开 [loginUrl]，按 [state] 轮询换取凭证。
+ *
+ * [userCode] 非空表示授权页**需要用户手动输入**这段码（GitHub 设备流不认 `?user_code=` 预填）：
+ * 调用方要把它展示给用户（复制到剪贴板 + 通知栏），否则用户对着空白输入框不知道该填什么。
+ */
+data class DeviceAuthTicket(val loginUrl: String, val state: String, val userCode: String = "")
 
 /** 设备授权轮询结果。 */
 sealed interface DeviceAuthPoll {

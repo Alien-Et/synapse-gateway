@@ -112,7 +112,7 @@ fun GatewayEngine.beginBrowserLogin(providerId: String, region: String = ""): Br
             provider is DeviceCodeSupport -> {
                 // 区域感知的登录端点（WorkBuddy：cn=copilot.tencent.com / global=workbuddy.ai）
                 val ticket = provider.startDeviceAuth(loginRegion)
-                BrowserLoginTicket(ticket.loginUrl, ticket.state, loginRegion)
+                BrowserLoginTicket(ticket.loginUrl, ticket.state, loginRegion, ticket.userCode)
             }
 
             else -> throw IllegalStateException("该供应商不支持浏览器登录")

@@ -87,7 +87,7 @@ class DoubaoProvider(
 ) : Provider, io.synapse.core.provider.SmsLoginSupport {
 
     override val id: String = ID
-    override val displayName: String = "豆包"
+    override val displayName: String = "豆包APP"
     override val authKind: AuthKind = AuthKind.SMS_CODE
     override val capabilities: Set<ProviderCapability> = setOf(ProviderCapability.CREDIT_REFRESH)
 

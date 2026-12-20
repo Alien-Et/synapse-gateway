@@ -1,7 +1,10 @@
 package io.synapse.app.ui
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -1381,15 +1384,33 @@ class AppViewModel(
             _state.value = _state.value.copy(busy = "")
             result.fold(
                 onSuccess = { ticket ->
+                    // 设备流要**手动输码**时（GitHub 不认 ?user_code= 预填）才提示：
+                    // 把码放进剪贴板与通知栏，用户切到浏览器后不用回来找，下拉通知栏即可。
+                    // 授权页地址里已经带了码（MiniMax 的 verification_uri_complete）就不提示，
+                    // 否则用户会以为还要在页面上再输一遍。
+                    val userCode = ticket.userCode.trim()
+                        .takeIf { code -> code.isNotEmpty() && !ticket.loginUrl.contains(code) }
+                        .orEmpty()
+                    if (userCode.isNotEmpty()) {
+                        copyToClipboard(userCode)
+                    }
                     // 先拉起前台服务再打开浏览器：回调端口在本进程里，进程若被判 idle 冻结，
                     // 授权结果就只能挂在 listen backlog 里没人应答（浏览器一直转圈）。
-                    LoginWaitService.start(app)
+                    LoginWaitService.start(
+                        app,
+                        if (userCode.isNotEmpty()) "授权码 $userCode（已复制），请在浏览器页面输入" else null,
+                    )
                     if (!openBrowser(ticket.loginUrl)) {
                         LoginWaitService.stop(app)
                         _state.value = _state.value.copy(notice = "没有可用的浏览器，无法打开登录页")
                         return@fold
                     }
                     if (ticket.pollState.isNotEmpty()) {
+                        if (userCode.isNotEmpty()) {
+                            _state.value = _state.value.copy(
+                                notice = "授权码 $userCode 已复制，请在打开的页面输入（通知栏也能看到）",
+                            )
+                        }
                         // 用票据自带的区域轮询：授权页创建在哪个区域，就只能在该区域查这个 state
                         pollDeviceLogin(providerId, ticket.pollState, ticket.region)
                     } else {
@@ -1401,6 +1422,14 @@ class AppViewModel(
                     _state.value = _state.value.copy(notice = it.message ?: "打开登录页失败")
                 },
             )
+        }
+    }
+
+    /** 把文本写入系统剪贴板（设备授权码用）；失败不影响登录流程。 */
+    private fun copyToClipboard(text: String) {
+        runCatching {
+            val manager = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+            manager.setPrimaryClip(ClipData.newPlainText("device_code", text))
         }
     }
 

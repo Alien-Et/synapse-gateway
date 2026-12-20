@@ -189,7 +189,9 @@ curl http://127.0.0.1:8790/v1/models
 | `灵犀/` | `mcloud/`、`lingxi/` | 灵犀 | — |
 | `ChatGPT/` | `chatgpt/`、`gpt/`、`openai/` | ChatGPT | — |
 | `Cline/` | `cline/` | Cline | — |
-| `豆包/` | `doubao/`、`nova/` | 豆包 | — |
+| `豆包/` | `doubao/`、`nova/` | 豆包APP | — |
+| `Copilot/` | `copilot/`、`github-copilot/` | GitHub Copilot | — |
+| `MiniMax/` | `minimax/`、`minimax-code/` | MiniMax | — |
 | `<自定义标签>/` | — | 自定义供应商 | — |
 
 **中文是正名，英文是别名，两种都能用。** 界面上、`/v1/models` 里只出中文 ——
@@ -423,7 +425,9 @@ trae-global/qwen-max            →  字节国外/qwen-max
 | `mcloud` | 灵犀 | `ai.yun.139.com` / `orches.yun.139.com` | 请求体加密；短信登录带滑块人机校验 |
 | `chatgpt` | ChatGPT | Codex 订阅后端 | Responses API，不是 Chat Completions |
 | `cline` | Cline | `api.cline.bot` | 免费池 / 订阅池共用一份凭证 |
-| `doubao` | 豆包 | `api-normal.doubao.com` | 字节 ChatGPT 型；生文/生图/生视频三线路 + 固定窗口；手机号短信登录；**HTTP 200 的流内频控会如实转成失败**，不当成空回复 |
+| `doubao` | 豆包APP | `api-normal.doubao.com` | 字节 ChatGPT 型；生文/生图/生视频三线路 + 固定窗口；手机号短信登录；**HTTP 200 的流内频控会如实转成失败**，不当成空回复 |
+| `copilot` | GitHub Copilot | `api.githubcopilot.com` | GitHub 官方 OAuth 设备流（`Iv1.b507a08c87ecfe98`）；GitHub token 换 30 分钟 Copilot token；聊天必须带一整套客户端指纹头（`Copilot-Integration-Id` / `Editor-Version` / `Editor-Plugin-Version` / `Openai-Intent`），缺一个 401；`X-Initiator` 按最后一条消息是不是 tool/assistant 自动切 user/agent；带图加 `Copilot-Vision-Request` |
+| `minimax` | MiniMax | `agent.minimax.cn`（Coding Plan） | MiniMax 自己的 OAuth 设备流（PKCE S256，client `mcode-public`）；聊天是 **Anthropic Messages**，由 `OpenAiAnthropic` 双向转换；`x-api-key` 填占位值 `sk-xxx`（真鉴权在 Bearer）；`Accept-Encoding: identity` 必填（上游会把整轮 gzip 到末尾才 flush）；**refresh_token 一次性**，续期必须串行且成功即落盘 |
 | `meoo` | 秒悟 | `meoo.com` | 应用内 WebView 直接打开**阿里云官方 SSO 页面**，用户在网页里自己完成手机号登录，App 只在成功后取回会话 Cookie（不再代发短信 / 自拼 passport URL / 维护隐藏 WebView 两套会话）；凭据是 4 个核心 Cookie，**会话与 `__meeo_device_id__` 强绑定，device_id 不符即吊销且不可恢复**（多账号顶号的根因）；已按「每次登录分配独立 device_id + 旧会话覆盖为占位值」处理，多账号互不顶号（见 [docs/18](docs/18.登录接口对齐与实测矩阵.md)）；另支持手动粘贴 Cookie；Agent 平台，双线路（侧问不扣积分 / 完整 Agent 扣积分）；`projectId` 传项目 `url_id` |
 
 **各家的坑：**
@@ -433,8 +437,10 @@ trae-global/qwen-max            →  字节国外/qwen-max
 - **谷歌** — 凭证有铁律（不清空 access_token、不改写 refresh_token，见 [docs/08](docs/08.上游陷阱清单.md)）；需人机验证时返回 403 `VALIDATION_REQUIRED`
 - **讯飞** — 鉴权失败是 HTTP 200 + 业务码，不判业务码会把错误 JSON 当正常回复透传
 - **商汤** — 响应外层是 `{"status":..., "data":...}`；字段用标准名（不认 `max_new_tokens`）
+- **GitHub Copilot** — Copilot token 只有 30 分钟，续期靠 GitHub token；403/429 时按 `Retry-After` / `X-Ratelimit-Reset` 算冷却（风控类 403 冷却 1 小时），冷却期内不再打 GitHub，否则会把账号撞成 permanently blocked
+- **MiniMax** — `refresh_token` **一次性**：同一个 token 用第二次会 `invalid_grant` 直接登出账号，所以续期串行 + 成功立刻落盘；续期结果不确定（已发字节但没读到响应）按「已消费」处理，不再重试；签到走另一套签名接口（`agent.minimaxi.com`，`yy` + `x-signature` 双 MD5），不是聊天用的 `agent.minimax.cn`
 - **Cline** — 免费池靠 `X-CLIENT-TYPE: cline-sdk` 这道产品面校验（缺了 403、写成 `cline-cli` 会 500）；令牌带 `workos:` 前缀，去掉就 401；`cline-pass/` 要订阅，没订阅的账号会 403 `ENTITLEMENT_ERROR`
-- **豆包** — 手机号短信登录（`SmsLoginSupport`，`authKind=SMS_CODE`）；登录字段按 `mix_mode=1` 混淆（每字节 XOR 0x05）；`d_ticket` 判空须用 `extractCookie` 而非 `contains`；生视频是异步 push（非 SSE），判据 `video.status==3` 且 `vid` 非空；多账号 `sel:<sec_uid>` 走 **code/msgid 双通道**判据（旧实现只判 msgid 会选号必失败）；发码**不带 csrf**；设备证明链（TEE / Key Attestation）已按公开 `AndroidKeyStore` API 一比一复刻**并接线**（密钥参数、手写 PKCS#10 CSR、`get_client_cert` 换证、`verify_pub_key` 上报、请求期按抓包对齐注入 7 个 guard 头；公钥用**裸 EC 点**而不是 X.509 SPKI；拿不到真值就安静降级成空头，见 [docs/17](docs/17.设备证明链与TEE.md)），服务端对证书链绑定的包名是否放行只能实测；**对话鉴权只在 Cookie 层**（实测全套票据头 / 仅 Cookie / Cookie+STUB 三种组合响应一字不差），`chatHeaders()` 不补多余头；账号/设备被频控时上游回 `HTTP 200 + STREAM_ERROR(710022002)`，网关转成 OpenAI 顶层 `error` 帧并归 `SOFT_RATE`，非流式走 `StreamFailureChatCall`，不会误报「空回复」或「凭证失效」（详见 [docs/08](docs/08.上游陷阱清单.md)；**登录请求逐字段基线与设备侧 9 组实测矩阵**见 [docs/18](docs/18.登录接口对齐与实测矩阵.md) —— 会话 Cookie 罐、`GET account/info/v2` 会话初始化、`klink_egdi` 参数位、失败时回带 `bd-ticket-guard-*` 裁决位）
+- **豆包APP** — 手机号短信登录（`SmsLoginSupport`，`authKind=SMS_CODE`）；登录字段按 `mix_mode=1` 混淆（每字节 XOR 0x05）；`d_ticket` 判空须用 `extractCookie` 而非 `contains`；生视频是异步 push（非 SSE），判据 `video.status==3` 且 `vid` 非空；多账号 `sel:<sec_uid>` 走 **code/msgid 双通道**判据（旧实现只判 msgid 会选号必失败）；发码**不带 csrf**；设备证明链（TEE / Key Attestation）已按公开 `AndroidKeyStore` API 一比一复刻**并接线**（密钥参数、手写 PKCS#10 CSR、`get_client_cert` 换证、`verify_pub_key` 上报、请求期按抓包对齐注入 7 个 guard 头；公钥用**裸 EC 点**而不是 X.509 SPKI；拿不到真值就安静降级成空头，见 [docs/17](docs/17.设备证明链与TEE.md)），服务端对证书链绑定的包名是否放行只能实测；**对话鉴权只在 Cookie 层**（实测全套票据头 / 仅 Cookie / Cookie+STUB 三种组合响应一字不差），`chatHeaders()` 不补多余头；账号/设备被频控时上游回 `HTTP 200 + STREAM_ERROR(710022002)`，网关转成 OpenAI 顶层 `error` 帧并归 `SOFT_RATE`，非流式走 `StreamFailureChatCall`，不会误报「空回复」或「凭证失效」（详见 [docs/08](docs/08.上游陷阱清单.md)；**登录请求逐字段基线与设备侧 9 组实测矩阵**见 [docs/18](docs/18.登录接口对齐与实测矩阵.md) —— 会话 Cookie 罐、`GET account/info/v2` 会话初始化、`klink_egdi` 参数位、失败时回带 `bd-ticket-guard-*` 裁决位）
 
 ---
 

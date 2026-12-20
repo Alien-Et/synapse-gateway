@@ -42,7 +42,8 @@ class LoginWaitService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // 通知必须先发：startForegroundService 拉起的服务若不在数秒内 startForeground，
         // 系统会判定超时并直接崩溃（ForegroundServiceDidNotStartInTime）
-        startForeground(NOTIFICATION_ID, buildNotification())
+        val text = intent?.getStringExtra(EXTRA_TEXT)?.takeIf { it.isNotBlank() }
+        startForeground(NOTIFICATION_ID, buildNotification(text))
         handler.removeCallbacks(timeout)
         handler.postDelayed(timeout, TIMEOUT_MS)
         return START_NOT_STICKY
@@ -56,7 +57,7 @@ class LoginWaitService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(text: String? = null): Notification {
         val open = PendingIntent.getActivity(
             this,
             0,
@@ -66,7 +67,7 @@ class LoginWaitService : Service() {
         return NotificationCompat.Builder(this, AiGatewayApp.CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_gateway)
             .setContentTitle(getString(R.string.login_wait_title))
-            .setContentText(getString(R.string.login_wait_text))
+            .setContentText(text ?: getString(R.string.login_wait_text))
             .setOngoing(true)
             .setContentIntent(open)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -79,12 +80,17 @@ class LoginWaitService : Service() {
         /** 引擎侧回调窗口 5 分钟，这里多留一分钟余量后自行退出。 */
         private const val TIMEOUT_MS = 6L * 60 * 1000
 
-        fun start(context: Context) {
+        private const val EXTRA_TEXT = "text"
+
+        /**
+         * 拉起前台服务。[text] 非空时覆盖通知正文（如设备授权码）：
+         * 用户切到浏览器输码时，下拉通知栏就能看到要填的码。
+         */
+        fun start(context: Context, text: String? = null) {
             runCatching {
-                ContextCompat.startForegroundService(
-                    context,
-                    Intent(context, LoginWaitService::class.java),
-                )
+                val intent = Intent(context, LoginWaitService::class.java)
+                if (!text.isNullOrBlank()) intent.putExtra(EXTRA_TEXT, text)
+                ContextCompat.startForegroundService(context, intent)
             }
         }
 

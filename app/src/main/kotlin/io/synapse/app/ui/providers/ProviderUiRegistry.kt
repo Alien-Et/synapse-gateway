@@ -5,11 +5,13 @@ import io.synapse.app.ui.providers.antigravity.AntigravityUi
 import io.synapse.app.ui.providers.chatgpt.ChatGPTUi
 import io.synapse.app.ui.providers.cline.ClineUi
 import io.synapse.app.ui.providers.codebuddy.CodeBuddyUi
+import io.synapse.app.ui.providers.copilot.CopilotUi
 import io.synapse.app.ui.providers.custom.CustomUi
 import io.synapse.app.ui.providers.doubao.DoubaoUi
 import io.synapse.app.ui.providers.loomy.LoomyUi
 import io.synapse.app.ui.providers.mcloud.MCloudUi
 import io.synapse.app.ui.providers.meoo.MeooUi
+import io.synapse.app.ui.providers.minimax.MiniMaxUi
 import io.synapse.app.ui.providers.raccoon.RaccoonUi
 import io.synapse.app.ui.providers.trae.TraeUi
 
@@ -32,6 +34,8 @@ object ProviderUiRegistry {
         ClineUi,
         DoubaoUi,
         MeooUi,
+        CopilotUi,
+        MiniMaxUi,
     ).associateBy { it.id }
 
     private val customCache = ConcurrentHashMap<String, ProviderUi>()
