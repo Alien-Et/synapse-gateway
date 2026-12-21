@@ -216,6 +216,9 @@ fun DoubaoWorkLoginDialog(
                                 return true
                             }
                         }
+                        // 每次打开先清掉豆包域的 Cookie：内嵌 WebView 的 Cookie 全局共享，
+                        // 不清的话第二次打开会直接以上一个账号的登录态进入，加不了第二个账号。
+                        clearDoubaoCookies()
                         loadUrl("https://www.doubao.com/chat/")
                         webView = this
                     }
@@ -264,6 +267,40 @@ fun DoubaoWorkLoginDialog(
 }
 
 private const val TAG = "SynapseGateway"
+
+/**
+ * 清掉豆包域的 Cookie（只清豆包，不动别的域）。
+ *
+ * 内嵌 WebView 的 CookieManager 是 App 全局共享的：第一个账号登录完，`.doubao.com` 的
+ * `sessionid` / `sessionid_ss` 还留着，再点「打开豆包登录页」会直接以上一个账号的登录态
+ * 打开（网页里没有登录入口），而且每秒一次的 `readCookie` 轮询会立刻把旧 sessionid 当成
+ * 本次登录结果收掉 —— 结果永远只能加第一个账号。
+ * 每次打开登录页之前把 doubao 域的 Cookie 过期掉，页面就回到未登录状态。
+ *
+ * 不能直接 removeAllCookies：秒悟（阿里云 passport）实测删过 Cookie 后 WebView 会
+ * `net::ERR_FAILED`（见 MeooLoginWebView 的注释），所以只动 doubao 域。
+ */
+private fun clearDoubaoCookies() {
+    val manager = CookieManager.getInstance()
+    val names = LinkedHashSet<String>()
+    for (url in listOf("https://www.doubao.com/", "https://doubao.com/")) {
+        val raw = runCatching { manager.getCookie(url) }.getOrNull().orEmpty()
+        for (part in raw.split(';')) {
+            val name = part.substringBefore('=', "").trim()
+            if (name.isNotEmpty()) names.add(name)
+        }
+    }
+    if (names.isEmpty()) return
+    for (name in names) {
+        // 同名 Cookie 在库里可能同时有 host-only（www.doubao.com）、域 Cookie（.doubao.com /
+        // .www.doubao.com）和 /chat 路径几种，逐个过期掉。
+        manager.setCookie("https://www.doubao.com/", "$name=; Max-Age=0; Path=/")
+        manager.setCookie("https://www.doubao.com/", "$name=; Max-Age=0; Path=/; Domain=.doubao.com")
+        manager.setCookie("https://www.doubao.com/", "$name=; Max-Age=0; Path=/; Domain=.www.doubao.com")
+        manager.setCookie("https://www.doubao.com/chat/", "$name=; Max-Age=0; Path=/chat")
+    }
+    manager.flush()
+}
 
 /**
  * 修页面高度（白屏的根因）。
