@@ -189,7 +189,9 @@ fun CrossProviderDialog(
                 }
             }
             items.forEach { routed ->
-                val candidate = CrossProviderCandidate(routed.providerId, routed.model.id)
+                // 带上区域：区域型供应商的国内/国外是两条不同候选（key 里也含区域），
+                // 否则跨过去后会丢 region，选号绕过区域约束
+                val candidate = CrossProviderCandidate(routed.providerId, routed.model.id, routed.region)
                 val checked = candidates.any { it.key == candidate.key }
                 val blocked = isBlocked(routed)
                 Row(

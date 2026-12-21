@@ -485,4 +485,100 @@ class SmartRoutingTest {
             "字节国内绝不能挑到国外号（即便国外号余额更高）",
         )
     }
+
+    // ---------------------------------------------------------------- 新增供应商标签 / 别名 / 大小写
+
+    @Test
+    fun `新增供应商的标签与英文别名都能路由`() {
+        val engine = GatewayEngine(InMemoryKeyValueStore())
+        val ids = listOf("doubao", "doubaowork", "copilot", "minimax", "zcode", "qoder", "meoo")
+        ids.forEach { id ->
+            engine.registry.register(DummyProvider(id))
+            engine.pool.upsert(ProviderAccount(id, "u-$id", "$id 号", "{}"))
+        }
+        // 中文正名
+        assertEquals("doubao", engine.resolveRoute("豆包/seed-1.6")?.providerId)
+        assertEquals("doubaowork", engine.resolveRoute("豆包工作/seed-1.6")?.providerId)
+        assertEquals("copilot", engine.resolveRoute("Copilot/gpt-4.1")?.providerId)
+        assertEquals("minimax", engine.resolveRoute("MiniMax/MiniMax-M2")?.providerId)
+        assertEquals("zcode", engine.resolveRoute("ZCode/glm-4.6")?.providerId)
+        assertEquals("qoder", engine.resolveRoute("Qoder/qmodel_38max")?.providerId)
+        assertEquals("meoo", engine.resolveRoute("秒悟/xxx")?.providerId)
+        // 英文别名
+        assertEquals("doubao", engine.resolveRoute("doubao/seed-1.6")?.providerId)
+        assertEquals("doubaowork", engine.resolveRoute("doubaowork/seed-1.6")?.providerId)
+        assertEquals("doubaowork", engine.resolveRoute("doubao-work/seed-1.6")?.providerId)
+        assertEquals("copilot", engine.resolveRoute("github-copilot/gpt-4.1")?.providerId)
+        assertEquals("minimax", engine.resolveRoute("minimax-code/MiniMax-M2")?.providerId)
+        assertEquals("zcode", engine.resolveRoute("bigmodel/glm-4.6")?.providerId)
+        assertEquals("qoder", engine.resolveRoute("qoder-cn/qmodel_38max")?.providerId)
+        assertEquals("meoo", engine.resolveRoute("meoo/xxx")?.providerId, "秒悟必须有英文别名 meoo")
+    }
+
+    @Test
+    fun `正名表里的英文标签忽略大小写且不被自定义标签占用`() {
+        val engine = GatewayEngine(InMemoryKeyValueStore())
+        engine.registry.register(DummyProvider("zcode"))
+        engine.registry.register(DummyProvider("copilot"))
+        engine.pool.upsert(ProviderAccount("zcode", "z1", "ZCode 号", "{}"))
+        engine.pool.upsert(ProviderAccount("copilot", "c1", "Copilot 号", "{}"))
+        assertEquals("zcode", engine.resolveRoute("glm/glm-4.6")?.providerId, "glm 小写也要认")
+        assertEquals("zcode", engine.resolveRoute("GLM/glm-4.6")?.providerId)
+        assertEquals("copilot", engine.resolveRoute("github copilot/gpt-4.1")?.providerId)
+        assertEquals("copilot", engine.resolveRoute("GITHUB COPILOT/gpt-4.1")?.providerId)
+        // 自定义标签不能抢内置标签（含大小写变体），否则同一个词大小写不同会路由到两家
+        assertNotNull(engine.validateCustomLabel("glm"), "glm 与内置 GLM 冲突，不能当自定义标签")
+        assertNotNull(engine.validateCustomLabel("GLM"))
+        assertNotNull(engine.validateCustomLabel("github copilot"))
+    }
+
+    @Test
+    fun `路由失败原因能区分到具体哪一步`() {
+        val engine = GatewayEngine(InMemoryKeyValueStore())
+        engine.registry.register(SplitRegionProvider("codebuddy"))
+        engine.pool.upsert(ProviderAccount("codebuddy", "u-global", "国外号", "{}"))
+
+        fun reasonOf(m: String) = (engine.resolveRouteDetailed(m) as RouteLookup.Failed).reason
+
+        assertEquals("missing_label", reasonOf("glm-5.2").code)
+        assertEquals("empty_model", reasonOf("腾讯国内/").code)
+        assertEquals("unknown_label", reasonOf("不存在的标签/x").code)
+        assertEquals("region_no_account", reasonOf("腾讯国内/x").code)
+        // 该区域有账号后不再报区域错
+        engine.pool.upsert(ProviderAccount("codebuddy", "u-cn", "国内号", "{}"))
+        assertTrue(engine.resolveRouteDetailed("腾讯国内/x") is RouteLookup.Ok)
+
+        // 被屏蔽
+        engine.blockModels(listOf("腾讯国内/x"))
+        assertEquals("blocked", reasonOf("腾讯国内/x").code)
+
+        // 没账号 / 停用
+        val engine2 = GatewayEngine(InMemoryKeyValueStore())
+        engine2.registry.register(DummyProvider("loomy"))
+        assertEquals("no_account", (engine2.resolveRouteDetailed("讯飞/x") as RouteLookup.Failed).reason.code)
+        engine2.pool.upsert(ProviderAccount("loomy", "l1", "讯飞号", "{}"))
+        engine2.updateProviderSettings("loomy", engine2.providerSettings("loomy").copy(enabled = false))
+        assertEquals("provider_disabled", (engine2.resolveRouteDetailed("讯飞/x") as RouteLookup.Failed).reason.code)
+    }
+
+    @Test
+    fun `关闭补位轮时只认已知有额度的账号`() {
+        val engine = GatewayEngine(InMemoryKeyValueStore())
+        engine.registry.register(DummyProvider("mcloud"))
+        engine.pool.upsert(ProviderAccount("mcloud", "m-zero", "0 额度号", "{}"))
+        engine.pool.upsert(ProviderAccount("mcloud", "m-rich", "有额度号", "{}"))
+        engine.pool.updateCredits("mcloud", "m-zero", 0L, known = true)
+        engine.pool.updateCredits("mcloud", "m-rich", 50L, known = true)
+
+        // 默认：补位轮会把 0 额度号捡回来
+        assertNotNull(engine.pickAccount("mcloud", exclude = setOf("m-rich"), skipEmptyCredits = true))
+        // 关掉补位轮：只剩 0 额度号时返回 null（「整家没额度」才判得出来）
+        assertEquals(
+            null,
+            engine.pickAccount(
+                "mcloud", exclude = setOf("m-rich"), skipEmptyCredits = true,
+                allowEmptyCreditFallback = false,
+            ),
+        )
+    }
 }

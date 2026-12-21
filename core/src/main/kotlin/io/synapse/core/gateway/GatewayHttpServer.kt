@@ -410,12 +410,10 @@ class GatewayHttpServer(
 
         // 无 model 端点：允许从「第一个支持该端点的自定义供应商」里选号
         val route = if (requestedModel.isNotBlank()) {
-            engine.resolveRoute(requestedModel)
-                ?: return errorResponse(
-                    400, "model_not_found",
-                    "无法识别模型「$requestedModel」：请写成「标签/模型名」，标签必须是已登录的供应商" +
-                        "（若该模型在「模型」页被屏蔽，先取消屏蔽）",
-                )
+            when (val lookup = engine.resolveRouteDetailed(requestedModel)) {
+                is RouteLookup.Ok -> lookup.route
+                is RouteLookup.Failed -> return errorResponse(400, "model_not_found", lookup.reason.message)
+            }
         } else if (!endpoint.requiresModel) {
             pickPassthroughRoute(endpoint)
                 ?: return errorResponse(
@@ -577,14 +575,16 @@ class GatewayHttpServer(
         if (requestedModel.isBlank()) {
             return errorResponse(400, "invalid_request", "缺少 model 参数")
         }
-        val primaryRoute = engine.resolveRoute(requestedModel)
-            ?: return errorResponse(
+        // 路由失败原因逐种说清（标签不认识 / 未登录 / 未启用 / 该区域没账号 / 被屏蔽），
+        // 不再把五种情况压成同一句「模型无法路由」——用户看不出到底缺哪一步。
+        val primaryRoute = when (val lookup = engine.resolveRouteDetailed(requestedModel)) {
+            is RouteLookup.Ok -> lookup.route
+            is RouteLookup.Failed -> return errorResponse(
                 400,
-                "model_not_routable",
-                "模型「$requestedModel」无法路由。请写成「标签/模型名」，例如 腾讯国内/glm-5.2、" +
-                    "字节国外/doubao-pro。若标签已经写了，请到「供应商」页确认该供应商已登录且已启用；" +
-                    "若该模型在「模型」页被屏蔽，先取消屏蔽。",
+                if (lookup.reason.code == "blank_model") "invalid_request" else "model_not_routable",
+                lookup.reason.message,
             )
+        }
 
         val startedAt = System.currentTimeMillis()
         // 下游客户端标识：UA 解析一次，透传给所有调用记录
@@ -619,8 +619,6 @@ class GatewayHttpServer(
         // 口径是**看区域**，不是看换了几个号（同区域换号仍算路由）。
         val routeRegion = primaryRoute.region.orEmpty()
         var finalAccountRegion = routeRegion
-        val regionAwareProvider = engine.registry.get(primaryRoute.providerId)
-            as? io.synapse.core.provider.RegionAwareSupport
         val failoverCfg = engine.failoverSettings()
         if (engine.verboseLogging()) {
             log("收到请求 /v1/chat/completions：model=$requestedModel stream=$streaming，已解析路由 ${primaryRoute.providerId}/${primaryRoute.model}")
@@ -639,7 +637,13 @@ class GatewayHttpServer(
         // ★ 跨供应商故障转移（默认关闭，独立模块）。
         // 这里只准备状态，不改变任何既有分支：开关关闭时 tryCrossProvider() 恒返回 false，
         // 循环行为与改造前逐字节一致。
-        val crossProviderTried = LinkedHashSet<String>().apply { add("${primaryRoute.providerId}|${primaryRoute.model}") }
+        val crossProviderTried = LinkedHashSet<String>().apply {
+            add(
+                io.synapse.core.failover.CrossProviderCandidate(
+                    primaryRoute.providerId, primaryRoute.model, primaryRoute.region,
+                ).key,
+            )
+        }
         val crossProviderDecider = io.synapse.core.failover.CrossProviderSwitchDecider(
             config = { engine.failoverSettings().crossProvider },
             // 屏蔽名单兜底：候选配置是落盘的，用户可能在勾选之后才屏蔽某个模型。
@@ -680,7 +684,9 @@ class GatewayHttpServer(
                 )
             } ?: return false
             val candidate = verdict.candidate
-            val label = routeLabelOf(candidate.providerId, null)
+            // 候选带着自己的区域（区域型供应商的国内/国外是两条不同候选）：
+            // 文案与 Route 都用它，否则跨过去后 region=null 会绕过区域硬约束、整池乱挑。
+            val label = routeLabelOf(candidate.providerId, candidate.region)
             log("跨供应商故障转移：${verdict.reason} → 改发 $label/${candidate.model}")
             emitFailoverToast(
                 NoticeKind.CROSS_PROVIDER_FAILOVER,
@@ -689,7 +695,7 @@ class GatewayHttpServer(
             )
             routeErrors.add("${currentRoute.providerId}(${verdict.reason})")
             crossProviderTried += candidate.key
-            currentRoute = Route(candidate.providerId, candidate.model, region = null)
+            currentRoute = Route(candidate.providerId, candidate.model, region = candidate.region)
             breakerAccountOverride = null
             return true
         }
@@ -984,8 +990,13 @@ class GatewayHttpServer(
                 lastAccountUid = picked.uid
                 lastAccountNickname = engine.pool.displayNameOf(picked.providerId, picked.uid)
                 attemptedAccountNames += engine.pool.displayNameOf(picked.providerId, picked.uid)
-                if (regionAwareProvider != null) {
-                    finalAccountRegion = regionAwareProvider.regionOf(picked) ?: routeRegion
+                // 区域判定必须按**当前这次选号的供应商**取 regionOf：跨供应商转移后
+                // currentRoute 已经换家，用主路由那家的 regionOf 解析别家账号会得到错的值
+                // （CodeBuddy / Trae 对解析不了的账号会回退成自家默认区域）。
+                val pickedRegionAware = engine.registry.get(currentRoute.providerId)
+                    as? io.synapse.core.provider.RegionAwareSupport
+                if (pickedRegionAware != null) {
+                    finalAccountRegion = pickedRegionAware.regionOf(picked) ?: routeRegion
                 }
 
                 // 许可已在选号时一并取得（picked 与句柄总是成对赋值）；这里取出非空引用，
@@ -1322,12 +1333,13 @@ class GatewayHttpServer(
                         )
 
                         // 判断是否还有「额度已知 > 0」的账号可接：
-                        // 注意这里带的 skipEmptyCredits=true —— 刚才已经把这个号置 0，
-                        // 如果同家只剩一堆 0，就应该直接升级为「整家没额度」，
-                        // 而不是反复换号再错一遍。
+                        // allowEmptyCreditFallback=false 不跑「已知 0 也捡回来」的补位轮 ——
+                        // 否则刚置 0 的号会被补位轮重新选中，这个判断恒为 true，
+                        // 「整家没额度」的告警永远升级不上去。
                         val hasCreditAccount = engine.pickAccount(
                             currentRoute.providerId, tried, currentRoute.region, skipEmptyCredits = true,
                             allowCrossRegion = failoverCfg.crossRegionFailover,
+                            allowEmptyCreditFallback = false,
                         ) != null
                         // 还有别的号没试过（即使额度也是 0，但没试过）→ 还能再试一把
                         val hasUntriedAccount = engine
@@ -1396,7 +1408,13 @@ class GatewayHttpServer(
                 // 否则三次偶发失败（中间夹着成功）也会被误禁用。
                 engine.modelBansOf().recordSuccess(currentRoute.providerId, resolvedModel)
                 pMetrics.record(true, System.currentTimeMillis() - attemptStart)
-                val transparentModel = requestedModel
+                // 跨供应商转移后 providerId 已经是落点那家，模型名也要用落点那家的标签，
+                // 否则调用记录里会出现「供应商=字节、模型=腾讯国内/x」的错位。
+                val transparentModel = if (currentRoute.providerId != primaryRoute.providerId) {
+                    "${routeLabelOf(currentRoute.providerId, currentRoute.region)}/$resolvedModel"
+                } else {
+                    requestedModel
+                }
 
                 if (streaming && aggregated != null) {
                     val sse = OpenAiSseAggregator.completionAsSse(aggregated).byteInputStream(Charsets.UTF_8)

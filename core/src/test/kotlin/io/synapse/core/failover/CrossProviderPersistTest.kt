@@ -4,6 +4,7 @@ import io.synapse.core.InMemoryKeyValueStore
 import io.synapse.core.gateway.GatewayEngine
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -100,6 +101,25 @@ class CrossProviderPersistTest {
     }
 
     // ---------------------------------------------------------------- 勾选语义
+
+    @Test
+    fun `区域型候选带着区域落盘且国内国外是两个不同候选`() {
+        val cn = CrossProviderCandidate("codebuddy", "glm-5.2", "cn")
+        val global = CrossProviderCandidate("codebuddy", "glm-5.2", "global")
+        assertTrue(cn.key != global.key, "国内/国外是两条不同候选")
+        assertEquals(cn, CrossProviderCandidate.fromJson(cn.toJson()), "region 必须随候选落盘")
+        assertNull(CrossProviderCandidate.fromJson(CrossProviderCandidate("mcloud", "m1").toJson())?.region)
+
+        val store = InMemoryKeyValueStore()
+        val engine = GatewayEngine(store)
+        engine.updateFailoverSettings(
+            engine.failoverSettings().copy(
+                crossProvider = CrossProviderFailoverConfig(enabled = true, candidates = listOf(cn, global)),
+            ),
+        )
+        val restored = GatewayEngine(store).failoverSettings().crossProvider
+        assertEquals(listOf(cn, global), restored.candidates, "带区域的候选必须完整读回")
+    }
 
     @Test
     fun `重复勾同一个候选不会产生重复条目`() {

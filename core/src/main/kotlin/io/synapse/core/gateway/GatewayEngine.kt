@@ -120,6 +120,8 @@ internal val EN_ROUTE_PREFIXES = mapOf(
     "bigmodel" to "zcode",
     "qoder" to "qoder",
     "qoder-cn" to "qoder",
+    // 秒悟（meoo）：与中文正名「秒悟」等价；其它 14 家都有英文别名，不能只漏它
+    "meoo" to "meoo",
 )
 
 
@@ -164,6 +166,15 @@ internal val CN_ROUTE_PREFIXES = mapOf(
     // 秒悟（阿里云 oneday 账号的 Agent 平台）。无区域概念，只有「个人版」一个入口。
     "秒悟" to "meoo",
 )
+
+/**
+ * [CN_ROUTE_PREFIXES] 的小写索引：让大小写混写的正名也认（`GLM` / `glm`、`GitHub Copilot` / `github copilot`）。
+ *
+ * 中文键不受影响；英文键小写后与 [EN_ROUTE_PREFIXES] 指向同一家，不会产生歧义。
+ * 没有这张表时 `glm/x` 不命中内置表、还会被 [validateCustomLabel] 当成可用自定义标签，
+ * 于是 `GLM/x` 去 ZCode、`glm/x` 去自定义家 —— 同一个词大小写不同路由到两家。
+ */
+internal val CN_ROUTE_PREFIXES_CI = CN_ROUTE_PREFIXES.mapKeys { it.key.lowercase() }
 
 
 /** 引擎共享常量（原 companion，因跨文件扩展函数需要而提到顶层）。 */

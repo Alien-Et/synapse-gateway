@@ -122,6 +122,10 @@ class AntigravityModelFetchTest {
     fun `认不出的模型名原样透传而不是被悄悄替换`() {
         val provider = AntigravityProvider()
         assertEquals("some-future-model-v9", provider.resolveModel("some-future-model-v9"))
+        // 含 flash / pro / claude 子串的未知模型名也不能按子串改写（只认显式别名表）
+        assertEquals("gemini-2.5-pro-preview-99", provider.resolveModel("gemini-2.5-pro-preview-99"))
+        assertEquals("my-flash-model", provider.resolveModel("my-flash-model"))
+        assertEquals("claude-unknown-9", provider.resolveModel("claude-unknown-9"))
     }
 
     @Test

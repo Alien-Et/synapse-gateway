@@ -396,6 +396,12 @@ class AccountPool(
         providerId: String,
         exclude: Set<String> = emptySet(),
         skipEmptyCredits: Boolean = false,
+        /**
+         * 「已知额度为 0」的补位轮是否允许（默认允许）。
+         * 传 false 时只回答「有没有已知额度 > 0 的可用账号」——转发层在 QUOTA 分支
+         * 用它判断「整家是不是真的没额度了」，避免补位轮把 0 额度号捡回来。
+         */
+        allowEmptyCreditFallback: Boolean = true,
     ): ProviderAccount? = lock.read {
         val group = byProvider[providerId] ?: return@read null
 
@@ -420,7 +426,7 @@ class AccountPool(
         }
 
         val filtered = pickBest(ignoreCreditFilter = false)
-        if (filtered != null || !skipEmptyCredits) return@read filtered?.account
+        if (filtered != null || !skipEmptyCredits || !allowEmptyCreditFallback) return@read filtered?.account
         // 全部都被「余额为 0」过滤掉了：退回不过滤的一轮。
         // 不能直接返回 null——上次刷新得到的 0 可能已经过时（刚充值、或今日刚重置）。
         // 让它真发一次请求、让上游告诉我们真相，比本地抱着一个旧数字干等更靠得住。

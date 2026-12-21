@@ -42,8 +42,10 @@ class SameModelAutoRouter(
     /**
      * 找出 [currentProviderId] 之外、与 [model] 同名的候选。
      *
-     * @param attempted 本次请求已试过的 `providerId|model`，用于防 A→B→A 来回跳。
-     *   同一家供应商只保留第一条（区域型供应商的国内/国外会各出若干条，取先出现的即可）。
+     * @param attempted 本次请求已试过的候选 key，用于防 A→B→A 来回跳。
+     *   区域型供应商的国内/国外是**两条不同候选**（候选 key 带 region，见
+     *   [CrossProviderCandidate.key]）——两条都保留，各自带着自己的区域，
+     *   由策略选中的那条带着区域去选号，不会丢区域约束。
      */
     fun candidatesFor(
         currentProviderId: String,
@@ -56,7 +58,7 @@ class SameModelAutoRouter(
             .asSequence()
             .filter { it.providerId != currentProviderId }
             .filter { normalize(it.model.id) == key }
-            .map { CrossProviderCandidate(it.providerId, it.model.id) }
+            .map { CrossProviderCandidate(it.providerId, it.model.id, it.region) }
             .filter { it.key !in attempted }
             .distinctBy { it.key }
             .toList()

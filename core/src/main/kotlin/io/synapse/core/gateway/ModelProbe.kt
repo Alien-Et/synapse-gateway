@@ -307,7 +307,10 @@ fun GatewayEngine.chineseRoutePrefix(prefix: String): String? {
         // 中文正名：逐字精确匹配（中文没有大小写，不做 lowercase 以免误伤）
         CN_ROUTE_PREFIXES[p]?.let { return it }
         // 英文别名：忽略大小写
-        return EN_ROUTE_PREFIXES[p.lowercase()]
+        EN_ROUTE_PREFIXES[p.lowercase()]?.let { return it }
+        // 正名表里的大小写混写（GLM / GitHub Copilot / MiniMax …）也忽略大小写：
+        // 否则 `glm/x` 不认、还能被当成自定义标签，与 `GLM/x`（ZCode）指向不同家
+        return CN_ROUTE_PREFIXES_CI[p.lowercase()]
     }
 
     /**

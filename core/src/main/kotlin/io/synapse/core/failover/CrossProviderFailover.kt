@@ -110,16 +110,32 @@ fun CrossProviderFailoverConfig.withCandidateToggled(
     copy(candidates = candidates.filterNot { it.key == candidate.key })
 }
 
-/** 一个跨供应商候选：某家供应商的某个模型。 */data class CrossProviderCandidate(
+/**
+ * 一个跨供应商候选：某家供应商的某个模型。
+ *
+ * [region] 是区域型供应商（腾讯 / 字节）的国内/国外约束：候选必须带着它一起走，
+ * 否则跨供应商转移后 `pickAccount(region = null)` 会走整池选号，把「腾讯国内」的
+ * 请求发到国外账号上，绕过区域硬约束。非区域型供应商与老配置为 null。
+ */
+data class CrossProviderCandidate(
     val providerId: String,
     val model: String,
+    val region: String? = null,
 ) {
-    /** 用于界面展示与去重的 key。 */
-    val key: String get() = "$providerId|$model"
+    /**
+     * 用于界面展示与去重的 key。
+     *
+     * 带区域时把区域编进去：同一家供应商的国内/国外两条同名模型是**两个不同候选**，
+     * 否则 `distinctBy { it.key }` 会把它们合并成一条、丢掉其中一边的区域。
+     * 非区域型候选保持老格式 `providerId|model`，老配置落盘/去重语义不变。
+     */
+    val key: String
+        get() = if (region.isNullOrEmpty()) "$providerId|$model" else "$providerId|$region|$model"
 
     fun toJson(): JsonObject = JsonObject().apply {
         addProperty("providerId", providerId)
         addProperty("model", model)
+        if (!region.isNullOrEmpty()) addProperty("region", region)
     }
 
     companion object {
@@ -127,7 +143,8 @@ fun CrossProviderFailoverConfig.withCandidateToggled(
             val providerId = obj.get("providerId")?.asString.orEmpty()
             val model = obj.get("model")?.asString.orEmpty()
             if (providerId.isEmpty() || model.isEmpty()) return null
-            return CrossProviderCandidate(providerId, model)
+            val region = obj.get("region")?.asString?.takeIf { it.isNotEmpty() }
+            return CrossProviderCandidate(providerId, model, region)
         }
     }
 }

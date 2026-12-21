@@ -210,24 +210,16 @@ class AntigravityProvider(
         if (model.isEmpty() || model.equals("auto", ignoreCase = true)) {
             return fetchedModels?.firstOrNull()?.id ?: "gemini-3.8-flash-high"
         }
-        val lower = model.lowercase()
         // 从云端拿到的模型清单是最权威的：里面有就原样用，绝不按名字瞎猜。
-        // 否则 gemini-4-argon（含 pro）、gemini-3.5-flash-lite（含 flash）这类合法模型名
-        // 会被下面的兜底规则悄悄改写成别的模型，用户选的模型就变了。
         if (fetchedModels?.any { it.id.equals(model, ignoreCase = true) } == true) {
             return fetchedModels!!.first { it.id.equals(model, ignoreCase = true) }.id
         }
-        return when {
-            // flash-lite 必须在 flash 之前判断：两者都含 "flash"，顺序反了 lite 模型
-            // 会被升级成 high 版本（多花额度且不是用户要的模型）
-            lower.contains("lite") -> model
-            lower.contains("flash") -> "gemini-3.8-flash-high"
-            lower.contains("pro") -> "gemini-pro-agent"
-            lower.contains("claude") || lower.contains("sonnet") || lower.contains("opus") -> "claude-sonnet-4-6"
-            // 认不出的名字原样透传：上游若真有这个模型就正常，没有会回 404（客户端入参错误），
-            // 比静默换成另一个模型、让用户以为「用上了」要诚实得多
-            else -> model
-        }
+        // 不在别名表、也不在目录里的名字一律**原样透传**：
+        // 上游若真有这个模型就正常，没有会回 404（客户端入参错误）。
+        // 绝不按子串猜（含 flash → high、含 pro → pro-agent、含 claude → sonnet）——
+        // 那会把用户点的模型悄悄换成另一个，多花额度且以为「用上了」。
+        // 需要简写的模型请加进 MODEL_ALIASES 这张显式别名表。
+        return model
     }
 
     /** 全部走 Google 域名（含 cloudcode-pa / oauth2 / www.googleapis.com）。 */

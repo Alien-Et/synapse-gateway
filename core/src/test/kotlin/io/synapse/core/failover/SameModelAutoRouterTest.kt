@@ -59,6 +59,17 @@ class SameModelAutoRouterTest {
     // ---------------------------------------------------------------- 匹配
 
     @Test
+    fun `区域型供应商的国内国外同名模型各自保留区域`() {
+        val models = listOf(
+            RoutedModel("trae", "trae", ProviderModel("deepseek-v3", "deepseek-v3"), routePrefix = "字节国内", region = "cn"),
+            RoutedModel("trae", "trae", ProviderModel("deepseek-v3", "deepseek-v3"), routePrefix = "字节国外", region = "global"),
+        )
+        val got = SameModelAutoRouter { models }.candidatesFor("mcloud", "deepseek-v3")
+        assertEquals(2, got.size, "国内/国外两条候选都要保留，不能按 key 合并掉一条")
+        assertEquals(setOf("cn", "global"), got.map { it.region }.toSet())
+    }
+
+    @Test
     fun `跨供应商找出全部同名模型并排除当前供应商`() {
         assertEquals(
             listOf("raccoon|DeepSeek_4.1", "trae|deepseek4.1"),

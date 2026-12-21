@@ -115,8 +115,8 @@ class QoderProvider(
     override fun resolveModel(requested: String): String {
         // 客户端可能写 `qoder/xxx` 或 `Qoder/xxx`：剥掉前缀再查
         val bare = requested.trim().substringAfterLast('/').trim()
-        // `auto` / `default` 是上游自己的路由键，不是目录里的模型：不能当模型 key 下发
-        if (bare == "auto" || bare == "default") return ""
+        // 原样返回：`auto` / `default` 不转换成空串（那会让 pickModel 静默挑目录第一个模型，
+        // 用户以为用的是 auto、实际是别的模型）。上游若认这两个路由键就照用，不认会如实报错。
         return bare
     }
 

@@ -77,6 +77,14 @@ class QoderCodecTest {
         assertEquals("kmodel", QoderCatalog.modelKey(JsonParser.parseString("\"kmodel\"")))
     }
 
+    @Test
+    fun `auto 与 default 不再被转成空串去静默挑第一个模型`() {
+        val provider = QoderProvider()
+        assertEquals("auto", provider.resolveModel("auto"))
+        assertEquals("default", provider.resolveModel("default"))
+        assertEquals("auto", provider.resolveModel("Qoder/auto"))
+    }
+
     // ------------------------------------------------------------------ 失败分类
 
     @Test

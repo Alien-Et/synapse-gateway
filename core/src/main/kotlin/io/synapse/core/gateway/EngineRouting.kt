@@ -58,19 +58,81 @@ import java.util.concurrent.atomic.AtomicReferenceArray
 
 /** [GatewayEngine] 的模型路由与选号能力（扩展函数，行为不变）。 */
 
+/**
+ * 路由解析失败的原因（给调用方生成「说得清」的 400 文案）。
+ *
+ * 从前 `resolveRoute` 只返回 null，五种失败（标签不认识 / 未登录 / 未启用 /
+ * 该区域没账号 / 模型被屏蔽）全被压成同一句「模型无法路由」——用户写对了标签、
+ * 只是没登那个区域的号，也看不出真正原因。
+ */
+sealed class RouteFailure(val code: String, val message: String) {
+    class BlankModel : RouteFailure("blank_model", "缺少 model 参数")
+
+    class MissingLabel(val requested: String) : RouteFailure(
+        "missing_label",
+        "模型「$requested」无法路由：必须写成「标签/模型名」，例如「腾讯国内/glm-5.2」；可用标签见 /v1/models",
+    )
+
+    class EmptyModel(val label: String) : RouteFailure(
+        "empty_model",
+        "模型「$label/」无法路由：标签后面缺少模型名，要写成「$label/模型名」",
+    )
+
+    class UnknownLabel(val label: String) : RouteFailure(
+        "unknown_label",
+        "模型无法路由：标签「$label」不是已注册的供应商标签（可用标签见 /v1/models；" +
+            "自定义供应商要用它的「模型标签」）",
+    )
+
+    class ProviderDisabled(val label: String, val providerName: String) : RouteFailure(
+        "provider_disabled",
+        "模型无法路由：「$label」对应的供应商「$providerName」已停用，请到「供应商」页启用它",
+    )
+
+    class NoAccount(val label: String, val providerName: String) : RouteFailure(
+        "no_account",
+        "模型无法路由：「$label」对应的供应商「$providerName」还没有登录账号，请先登录",
+    )
+
+    class RegionNoAccount(val label: String, val providerName: String, val region: String) : RouteFailure(
+        "region_no_account",
+        "模型无法路由：「$label」对应的区域（${regionLabel(region)}）没有账号；" +
+            "「$providerName」目前没有这个区域的账号，请换用另一个区域的标签，或先登录该区域账号",
+    )
+
+    class Blocked(val fullId: String) : RouteFailure(
+        "blocked",
+        "模型「$fullId」已被本机屏蔽，请到「模型」页取消屏蔽后再用",
+    )
+
+    private companion object {
+        fun regionLabel(region: String): String = when (region) {
+            "cn" -> "国内"
+            "global" -> "国外"
+            else -> region
+        }
+    }
+}
+
+/** [resolveRouteDetailed] 的结果：要么拿到路由，要么拿到明确失败原因。 */
+sealed class RouteLookup {
+    data class Ok(val route: Route) : RouteLookup()
+    data class Failed(val reason: RouteFailure) : RouteLookup()
+}
+
     /**
-     * 把客户端传来的模型名解析成「哪个供应商 + 哪个模型」。
+     * 把客户端传来的模型名解析成「哪个供应商 + 哪个模型」，失败时给出原因。
      *
      * 路由逻辑（按顺序，命中即返回）：
-     * 1. 有前缀 → 查中文前缀表（腾讯国内 / 腾讯国外 / 字节国内 / 字节国外 / 谷歌 / 讯飞 / 商汤）；
-     * 2. 没写标签 → 直接返回 null，由调用方报「模型必须带标签」。
+     * 1. 有前缀 → 查标签表（中文正名 / 英文别名 / 自定义供应商标签）；
+     * 2. 没写标签 → 失败，原因 `missing_label`。
      *
      * **这里没有任何猜测**：名称推断、目录归属查询、默认供应商、单供应商接管
      * 全部已删除。路由的唯一依据就是标签，标签唯一地绑定一家供应商。
      */
-fun GatewayEngine.resolveRoute(requested: String): Route? {
+fun GatewayEngine.resolveRouteDetailed(requested: String): RouteLookup {
         var model = requested.trim()
-        if (model.isEmpty()) return null
+        if (model.isEmpty()) return RouteLookup.Failed(RouteFailure.BlankModel())
 
         // 剥离可能存在的 "models/" 前缀（Google/Gemini 客户端与 SDK 的常见标准命名）
         if (model.startsWith("models/", ignoreCase = true)) {
@@ -81,35 +143,51 @@ fun GatewayEngine.resolveRoute(requested: String): Route? {
         // **必须带标签**。没有标签就不存在“猜一下该发给谁”这回事：
         // 网关不做目录归属查询、不做名称推断，直接判为无法路由。
         // 调用方据此报错，要求客户端把模型写成「标签/模型名」。
-        if (slash <= 0) return null
+        if (slash <= 0) return RouteLookup.Failed(RouteFailure.MissingLabel(requested.trim()))
 
         val rawLabel = model.substring(0, slash).trim()
         val subModel = model.substring(slash + 1).trim()
-        if (subModel.isEmpty()) return null
+        if (subModel.isEmpty()) return RouteLookup.Failed(RouteFailure.EmptyModel(rawLabel))
         // 标签必须能解析到一个真实可用的供应商，否则直接作废。
         // 不允许“标签不认识就整串当模型名往下猜”——那会让一个写错的标签
         // 静悄悄跑到别家去，得到一个与真实原因无关的上游报错。
-        return routeByLabel(rawLabel, subModel)
+        return routeByLabelDetailed(rawLabel, subModel)
     }
+
+    /**
+     * 把客户端传来的模型名解析成「哪个供应商 + 哪个模型」。
+     *
+     * 只关心「能不能路由」的调用方用它；要区分失败原因用 [resolveRouteDetailed]。
+     */
+fun GatewayEngine.resolveRoute(requested: String): Route? =
+        (resolveRouteDetailed(requested) as? RouteLookup.Ok)?.route
 
     /**
      * 按「模型标签」路由：标签必须绑定到一个已启用、已登录的供应商。
      *
-     * 校验顺序（任一不过就返回 null，由调用方报错）：
-     * 1. 标签能在前缀表里找到对应供应商（内置中文标签 / 自定义供应商标签）；
+     * 校验顺序（任一不过就给出对应失败原因）：
+     * 1. 标签能在标签表里找到对应供应商（内置中文正名 / 英文别名 / 自定义供应商标签）；
      * 2. 该供应商已注册（`registry` 里存在）；
      * 3. 该供应商已启用且至少有一个账号——否则标签指向一个用不了的供应商，
-     *    路由过去只会得到一个「没登录」的错，不如当场明确报出来。
+     *    路由过去只会得到一个「没登录」的错，不如当场明确报出来；
+     * 4. 区域型供应商要求该区域至少有一个账号；
+     * 5. 该 fullId 不在本机屏蔽名单里。
      *
      * 标签只绑定自己那一家：`腾讯国内/xxx` 永远只可能去腾讯国内站，
      * 不会因为“这个模型不在腾讯”而跑到字节或者谷歌。这是主人明确要求的语义。
      */
-fun GatewayEngine.routeByLabel(rawLabel: String, model: String): Route? {
-        val providerId = normalizeProviderPrefix(rawLabel) ?: return null
-        val provider = registry.get(providerId) ?: return null
-        // 标签指向的供应商必须真的能用：未启用 / 没账号 → 标签作废
-        if (!providerSettings(provider.id).enabled) return null
-        if (pool.size(provider.id) <= 0) return null
+fun GatewayEngine.routeByLabelDetailed(rawLabel: String, model: String): RouteLookup {
+        val providerId = normalizeProviderPrefix(rawLabel)
+            ?: return RouteLookup.Failed(RouteFailure.UnknownLabel(rawLabel))
+        val provider = registry.get(providerId)
+            ?: return RouteLookup.Failed(RouteFailure.UnknownLabel(rawLabel))
+        // 标签指向的供应商必须真的能用：未启用 / 没账号 → 明确告诉用户缺哪一步
+        if (!providerSettings(provider.id).enabled) {
+            return RouteLookup.Failed(RouteFailure.ProviderDisabled(rawLabel, provider.displayName))
+        }
+        if (pool.size(provider.id) <= 0) {
+            return RouteLookup.Failed(RouteFailure.NoAccount(rawLabel, provider.displayName))
+        }
         // 区域由标签后缀决定（腾讯国内 → cn）；非区域型供应商恒为 null
         val region = chineseRegionPrefix(rawLabel)
         // ★ 区域标签还要求「该区域至少有一个账号」——但**只对区域型供应商生效**。
@@ -124,15 +202,21 @@ fun GatewayEngine.routeByLabel(rawLabel: String, model: String): Route? {
             val regionAware = provider as? io.synapse.core.provider.RegionAwareSupport
             if (regionAware != null) {
                 val hasRegionAccount = pool.accounts(providerId).any { regionAware.regionOf(it) == region }
-                if (!hasRegionAccount) return null
+                if (!hasRegionAccount) {
+                    return RouteLookup.Failed(RouteFailure.RegionNoAccount(rawLabel, provider.displayName, region))
+                }
             }
         }
         // 本机屏蔽的模型直接判为不可路由。放在最后一步：只有标签、供应商、区域都成立时
         // 才谈得上「这个模型被屏蔽了」，否则用户会收到一条与真实原因无关的屏蔽提示。
         val route = Route(provider.id, model, region)
-        if (modelBlocklist.blocks("${routeLabel(route.providerId, route.region)}/${route.model}")) return null
-        return route
+        val fullId = "${routeLabel(route.providerId, route.region)}/${route.model}"
+        if (modelBlocklist.blocks(fullId)) return RouteLookup.Failed(RouteFailure.Blocked(fullId))
+        return RouteLookup.Ok(route)
     }
+
+fun GatewayEngine.routeByLabel(rawLabel: String, model: String): Route? =
+        (routeByLabelDetailed(rawLabel, model) as? RouteLookup.Ok)?.route
 
     /**
      * 把路由前缀解析成区域约束。
@@ -172,6 +256,14 @@ fun GatewayEngine.pickAccount(
         skipEmptyCredits: Boolean = false,
         model: String? = null,
         allowCrossRegion: Boolean = false,
+        /**
+         * 「已知额度为 0」的补位轮是否允许（默认允许，见 [AccountPool.pick]）。
+         *
+         * 传 false 时只回答「有没有已知额度 > 0 的可用账号」——转发层在 QUOTA 分支
+         * 用它判断「整家是不是真的没额度了」；否则补位轮会把 0 额度账号再捡回来，
+         * 判断永远为 true，「整家没额度」的告警永远触发不了。
+         */
+        allowEmptyCreditFallback: Boolean = true,
     ): ProviderAccount? {
         // 模型级冷却（按账号）：被冷却的号不要再挑出来，直接换同家的其它号。
         //
@@ -189,11 +281,13 @@ fun GatewayEngine.pickAccount(
         // **先在本区域内找**，找不到才顺延到另一个区域。绝不能直接整池挑——
         // 那会让国内请求长期跑在国外号上，违背用户选区域的本意。
         val crossRegion = allowCrossRegion && failoverSettings.crossRegionFailover
-        if (region == null) return pool.pick(providerId, excluded, skipEmptyCredits)
+        if (region == null) {
+            return pool.pick(providerId, excluded, skipEmptyCredits, allowEmptyCreditFallback)
+        }
         // 供应商没声明区域能力（非区域型供应商，如谷歌/讯飞/商汤）：
         // 它本来就没有区域概念，region 对它无意义，走整池选号即为正确语义。
         val regionAware = registry.get(providerId) as? io.synapse.core.provider.RegionAwareSupport
-            ?: return pool.pick(providerId, excluded, skipEmptyCredits)
+            ?: return pool.pick(providerId, excluded, skipEmptyCredits, allowEmptyCreditFallback)
 
         // 一次取状态快照（单次加锁），避免对每个账号各加一次读锁
         val statusByUid = pool.statuses(providerId).associateBy { it.uid }
@@ -219,7 +313,7 @@ fun GatewayEngine.pickAccount(
         // 第 1 轮：本区域 + 跳过空额度
         pickBest(ignoreCreditFilter = false, sameRegionOnly = true)?.let { return it }
         // 第 2 轮：本区域 + 不跳过空额度（余额快照可能过时，让上游给真实答案）
-        if (skipEmptyCredits) {
+        if (skipEmptyCredits && allowEmptyCreditFallback) {
             pickBest(ignoreCreditFilter = true, sameRegionOnly = true)?.let { return it }
         }
         // 第 3 轮（仅在开启跨区域时）：跨区域兜底。
@@ -227,6 +321,7 @@ fun GatewayEngine.pickAccount(
         // 要么（skipEmptyCredits 时）额度都是 0。
         if (!crossRegion) return null
         pickBest(ignoreCreditFilter = false, sameRegionOnly = false)?.let { return it }
+        if (!allowEmptyCreditFallback) return null
         return pickBest(ignoreCreditFilter = true, sameRegionOnly = false)
     }
 
@@ -279,8 +374,13 @@ fun GatewayEngine.cooldownRemainingMs(providerId: String, model: String): Long =
     /**
      * 解析请求模型的候选路由。
      *
-     * **永远只返回一条**：路由由标签唯一决定，不存在跨供应商转移。
+     * **永远只返回一条**：路由由标签唯一决定，默认不做跨供应商转移。
      * 保留这个函数只是为了兼容调用方签名（"候选列表"里只有首选）。
+     *
+     * 跨供应商转移（默认关闭，用户在「并发与容错 → 跨供应商」显式打开后才生效）
+     * 不走这里，而是在转发层 [GatewayHttpServer] 的失败路径上由
+     * `CrossProviderSwitchDecider` / `SameModelAutoRouter` 判定——它只在当前供应商
+     * 确认不可用时才触发，不参与正常请求的路由选择。
      */
 fun GatewayEngine.resolveCandidateRoutes(requested: String): List<Route> {
         val primary = resolveRoute(requested) ?: return emptyList()
