@@ -163,7 +163,13 @@ fun DoubaoWorkLoginDialog(
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
                                 progress = 1f
+                                if (statusText == "正在打开豆包…") statusText = "请在网页里完成登录"
                                 Log.i(TAG, "豆包工作 WebView 加载完成：${url.orEmpty().take(200)}")
+                                // 豆包页在 WebView 里 html/body 的 100% 与 100vh 都算成 0，页面塌成白屏，
+                                // 加载完按 window.innerHeight 写死像素高度（见 FIX_PAGE_HEIGHT_JS）。
+                                view?.evaluateJavascript(FIX_PAGE_HEIGHT_JS) { value ->
+                                    Log.i(TAG, "豆包工作 WebView 高度修正：${value.orEmpty().take(160)}")
+                                }
                             }
 
                             override fun onReceivedError(
@@ -258,6 +264,32 @@ fun DoubaoWorkLoginDialog(
 }
 
 private const val TAG = "SynapseGateway"
+
+/**
+ * 修页面高度（白屏的根因）。
+ *
+ * 豆包网页在 Android WebView 里，`html` / `body` 的 `height: 100%` 与 `100vh` 都会被算成 0
+ * （实测 `window.innerHeight` 是 626，但 `getComputedStyle(html).height` 是 0px），
+ * `#root{height:100%}` 跟着塌成 0 高 → 整页白屏（只剩视口定位的 logo）。
+ * 所以页面高度塌了的时候，按 `window.innerHeight` 给 html / body 写上明确的像素高度
+ * （带 `!important`），并监听 resize 重新写入；高度正常（> 2px）的页面不动。
+ */
+private const val FIX_PAGE_HEIGHT_JS =
+    "(function(){" +
+        "function apply(){try{var h=document.documentElement,b=document.body;" +
+        "if(!h||!b)return;var ih=window.innerHeight||0;if(ih<=0)return;var px=ih+'px';" +
+        "h.style.setProperty('height',px,'important');" +
+        "b.style.setProperty('height',px,'important');}catch(e){}}" +
+        "function fix(){try{var h=document.documentElement;" +
+        "if(h&&h.getBoundingClientRect().height<2){apply();" +
+        "if(!window.__synapseHeightFix){window.__synapseHeightFix=1;" +
+        "window.addEventListener('resize',apply);}}}catch(e){}}" +
+        "fix();setTimeout(fix,600);" +
+        "var r=document.getElementById('root');" +
+        "return 'innerHeight='+window.innerHeight+" +
+        "' html='+Math.round(document.documentElement.getBoundingClientRect().height)+" +
+        "' root='+(r?Math.round(r.getBoundingClientRect().height):-1);" +
+        "})()"
 
 private const val DESKTOP_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
