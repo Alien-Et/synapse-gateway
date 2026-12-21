@@ -36,8 +36,8 @@ android {
         applicationId = "io.synapse.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 30106
-        versionName = "3.1.6"
+        versionCode = 30107
+        versionName = "3.1.7"
     }
 
     buildFeatures {
