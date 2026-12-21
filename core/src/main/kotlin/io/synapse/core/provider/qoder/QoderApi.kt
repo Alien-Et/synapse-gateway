@@ -436,6 +436,7 @@ internal object QoderApi {
             queueType = state.stringOrNull("queueType").orEmpty(),
             modelKey = state.stringOrNull("modelKey").orEmpty(),
             subCode = state.stringOrNull("subCode").orEmpty(),
+            raw = response.text.take(500),
         )
     }
 
@@ -447,6 +448,8 @@ internal object QoderApi {
         val queueType: String,
         val modelKey: String,
         val subCode: String = "",
+        /** 队列状态响应原文（截断，只供诊断日志看有没有额外字段）。 */
+        val raw: String = "",
     ) {
         val ready: Boolean get() = isQueued == false && serviceAvailable != false
         val waiting: Boolean get() = isQueued == true || serviceAvailable == false

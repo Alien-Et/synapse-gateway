@@ -373,7 +373,7 @@ class QoderProvider(
             hooks.onLog(
                 "Qoder 队列状态：isQueued=${state.isQueued} serviceAvailable=${state.serviceAvailable} " +
                     "retryAfter=${state.retryAfterSeconds} count=${state.queueCount} " +
-                    "type=${state.queueType} sub=${state.subCode}",
+                    "type=${state.queueType} sub=${state.subCode} raw=${state.raw.take(300)}",
             )
             failures = 0
             if (state.modelKey.isNotEmpty()) activeModel = state.modelKey

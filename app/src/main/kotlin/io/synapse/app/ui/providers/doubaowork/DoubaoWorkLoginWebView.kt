@@ -1,6 +1,7 @@
 package io.synapse.app.ui.providers.doubaowork
 
 import android.annotation.SuppressLint
+import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
@@ -62,17 +64,22 @@ fun DoubaoWorkLoginDialog(
     var statusText by remember { mutableStateOf("正在打开豆包…") }
     var webView by remember { mutableStateOf<WebView?>(null) }
 
-    /** 读当前全部 Cookie；已经有会话 Cookie 时返回非空串。 */
+    /** 读当前全部 Cookie（合并多个 doubao 域，对齐上游 All-in）；已经有会话 Cookie 时返回非空串。 */
     fun readCookie(): String {
         val manager = CookieManager.getInstance()
-        val raw = runCatching { manager.getCookie("https://www.doubao.com") }.getOrNull().orEmpty()
-        if (raw.isBlank()) return ""
-        val hasSession = raw.split(';').any { part ->
-            val name = part.substringBefore('=', "").trim()
-            val value = part.substringAfter('=', "").trim()
-            (name == "sessionid" || name == "sessionid_ss") && value.isNotEmpty()
+        val merged = LinkedHashMap<String, String>()
+        for (url in listOf("https://doubao.com", "https://www.doubao.com", "https://www.doubao.com/chat/")) {
+            val raw = runCatching { manager.getCookie(url) }.getOrNull().orEmpty()
+            for (part in raw.split(';')) {
+                val name = part.substringBefore('=', "").trim()
+                val value = part.substringAfter('=', "").trim()
+                if (name.isNotEmpty() && value.isNotEmpty()) merged[name] = value
+            }
         }
-        return if (hasSession) raw else ""
+        if (merged.isEmpty()) return ""
+        val hasSession = merged["sessionid"]?.isNotEmpty() == true || merged["sessionid_ss"]?.isNotEmpty() == true
+        if (!hasSession) return ""
+        return merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
     }
 
     LaunchedEffect(webView) {
@@ -95,7 +102,33 @@ fun DoubaoWorkLoginDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Box(modifier = Modifier.fillMaxSize().background(Color.White)) {
+        Column(modifier = Modifier.fillMaxSize().background(Color.White)) {
+            // 顶部栏独立占位：悬浮在右上角的关闭按钮会挡住豆包网页自己的「登录」按钮
+            // （桌面布局的登录入口就在视口右上角），所以把关闭按钮收进顶部栏，不盖在 WebView 上。
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "豆包工作登录",
+                    color = Color(0xFF222222),
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color(0x11000000))
+                        .clickable { onDismiss() }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Text(text = "✕", color = Color(0xFF333333))
+                }
+            }
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { context ->
@@ -105,14 +138,32 @@ fun DoubaoWorkLoginDialog(
                         settings.databaseEnabled = true
                         settings.cacheMode = WebSettings.LOAD_DEFAULT
                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        // 与上游 All-in 的豆包工作登录页对齐：桌面 UA 下页面按桌面视口布局，
+                        // 不开 useWideViewPort / loadWithOverviewMode 会按 980px 默认宽度排版，
+                        // 页面只渲染出骨架（白屏 + logo）。
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.javaScriptCanOpenWindowsAutomatically = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        @Suppress("DEPRECATION")
+                        settings.allowFileAccessFromFileURLs = false
+                        @Suppress("DEPRECATION")
+                        settings.allowUniversalAccessFromFileURLs = false
                         // 桌面 UA：豆包的移动端页面会引导去下载 App，网页登录入口被藏起来
                         settings.userAgentString = DESKTOP_UA
                         CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         webViewClient = object : WebViewClient() {
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                super.onPageStarted(view, url, favicon)
+                                Log.i(TAG, "豆包工作 WebView 开始加载：${url.orEmpty().take(200)}")
+                            }
+
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
                                 progress = 1f
+                                Log.i(TAG, "豆包工作 WebView 加载完成：${url.orEmpty().take(200)}")
                             }
 
                             override fun onReceivedError(
@@ -122,6 +173,15 @@ fun DoubaoWorkLoginDialog(
                             ) {
                                 if (request?.isForMainFrame != true) return
                                 statusText = "网页加载失败（${error?.errorCode ?: -1}）"
+                                Log.i(TAG, "豆包工作 WebView 加载错误：${request?.url} code=${error?.errorCode ?: -1} ${error?.description?.toString().orEmpty()}")
+                            }
+
+                            override fun onReceivedHttpError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                errorResponse: android.webkit.WebResourceResponse?,
+                            ) {
+                                Log.i(TAG, "豆包工作 WebView HTTP 错误：${request?.url} status=${errorResponse?.statusCode ?: -1}")
                             }
 
                             override fun shouldOverrideUrlLoading(
@@ -139,23 +199,33 @@ fun DoubaoWorkLoginDialog(
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                 progress = newProgress / 100f
                             }
+
+                            override fun onConsoleMessage(message: android.webkit.ConsoleMessage?): Boolean {
+                                if (message?.messageLevel() != android.webkit.ConsoleMessage.MessageLevel.ERROR) return true
+                                Log.i(
+                                    TAG,
+                                    "豆包工作 WebView 控制台错误：${message.message().orEmpty().take(300)} " +
+                                        "(${message.sourceId().orEmpty().take(160)}:${message.lineNumber()})",
+                                )
+                                return true
+                            }
                         }
                         loadUrl("https://www.doubao.com/chat/")
                         webView = this
                     }
                 },
-            )
-
-            if (progress < 1f) {
-                CircularProgressIndicator(
-                    modifier = Modifier.align(Alignment.Center),
-                    color = Color(0xFF4E6EF2),
                 )
+
+                if (progress < 1f) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.align(Alignment.Center),
+                        color = Color(0xFF4E6EF2),
+                    )
+                }
             }
 
             Column(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(16.dp),
@@ -172,18 +242,6 @@ fun DoubaoWorkLoginDialog(
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(12.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x66000000))
-                    .clickable { onDismiss() }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-            ) {
-                Text(text = "✕", color = Color.White)
-            }
         }
     }
 
@@ -198,6 +256,8 @@ fun DoubaoWorkLoginDialog(
         }
     }
 }
+
+private const val TAG = "SynapseGateway"
 
 private const val DESKTOP_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
