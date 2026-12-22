@@ -1141,7 +1141,12 @@ class GatewayHttpServer(
                         recordModelLimitFailure(currentRoute.providerId, resolvedModel, failoverCfg)
                         // 撞墙的这个号立刻记该模型冷却：选号时会自动跳过它，
                         // 「换号继续」才有依据（否则每轮都会重新挑到同一个号）。
-                        val cooldownMs = failoverCfg.modelCooldown.cooldownMs
+                        // 上游若在错误文案里给了明确重置时刻（如腾讯「将在 … UTC+8 重置」），
+                        // 冷却到那一刻；没给就退回配置的默认时长。上限 24h+5min 防离谱时间。
+                        val cooldownMs = minOf(
+                            maxOf(failoverCfg.modelCooldown.cooldownMs, failure.cooldownMs),
+                            MODEL_LIMIT_COOLDOWN_CAP_MS,
+                        )
                         engine.modelCooldownOf().markCooling(
                             currentRoute.providerId, account.uid, resolvedModel, cooldownMs,
                         )
@@ -1266,8 +1271,12 @@ class GatewayHttpServer(
 
                     // 模型级不可用：同上面的处理——**先换号，全试完才按账号冷却 + 告警**。
                     if (error.kind == ErrorKind.MODEL_LIMIT) {
-                        // 同上：撞墙的号立刻单独冷却，再换同家别的号继续
-                        val cooldownMs = failoverCfg.modelCooldown.cooldownMs
+                        // 同上：撞墙的号立刻单独冷却，再换同家别的号继续。
+                        // 错误里带了明确重置时刻就冷却到那一刻，否则用配置的默认时长。
+                        val cooldownMs = minOf(
+                            maxOf(failoverCfg.modelCooldown.cooldownMs, error.cooldownMs),
+                            MODEL_LIMIT_COOLDOWN_CAP_MS,
+                        )
                         engine.modelCooldownOf().markCooling(
                             currentRoute.providerId, account.uid, resolvedModel, cooldownMs,
                         )
@@ -2341,6 +2350,9 @@ class GatewayHttpServer(
 
         /** `/authorize` 回调固定归 Trae（其它供应商的登录不经过网关端口）。 */
         const val TRAE_PROVIDER_ID = "trae"
+
+        /** 模型级冷却的上限：24 小时 + 5 分钟（上游明确给重置时刻时最多冷却这么久）。 */
+        const val MODEL_LIMIT_COOLDOWN_CAP_MS = 24L * 60L * 60L * 1000L + 5L * 60L * 1000L
     }
 }
 

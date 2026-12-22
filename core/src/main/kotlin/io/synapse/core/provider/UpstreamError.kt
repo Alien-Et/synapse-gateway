@@ -42,4 +42,10 @@ data class UpstreamError(
     val kind: ErrorKind,
     val message: String,
     val code: Long = 0,
+    /**
+     * 上游在错误里给出了明确恢复时刻时的冷却毫秒数（如腾讯「usage exceeds frequency
+     * limit … your usage will reset at 2026-10-31 19:26:07 UTC+8」）；0 表示没给出，
+     * 调用方退回配置里的默认模型级冷却时长。
+     */
+    val cooldownMs: Long = 0,
 )

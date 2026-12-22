@@ -70,11 +70,17 @@ import java.util.Locale
  * `Retry-After` / `X-Ratelimit-Reset` 与错误体算出冷却时长（见 [parseExchangeCooldownMs]），
  * 冷却期内不再打 GitHub —— token 被吊销或账号被风控后，按请求频率重试只会把情况弄得更糟。
  */
-class CopilotProvider(
+class CopilotProvider internal constructor(
     private val hooks: ProviderHooks = ProviderHooks(),
     private val nowMillis: () -> Long = System::currentTimeMillis,
     /** 上游 API 基址。默认 [BASE_URL]；测试注入本地假上游时改这里。 */
     private val chatBaseUrl: String = BASE_URL,
+    /**
+     * `reasoning_opaque` 跨轮回填缓存（进程内存，有界）。
+     * 响应里出现 seal 时按 tool_call id 记下，下一轮 assistant(tool_calls) 消息
+     * 缺 `reasoning_opaque` 时自动回填，保住多轮工具调用的隐式推理上下文。
+     */
+    private val opaqueStore: CopilotOpaqueStore = CopilotOpaqueStore(nowMillis),
 ) : Provider, DeviceCodeSupport {
 
     private val login = CopilotLogin(
@@ -181,13 +187,15 @@ class CopilotProvider(
             ?: return FailedChatCall(401, "Copilot token 已失效且续期失败，请重新登录 GitHub 账号")
         val streaming = isStreamingBody(openAiBody)
         val requestedModel = requestedModelOf(openAiBody)
-        val headers = chatHeaders(token, openAiBody)
+        val accountScope = "${account.providerId}|${account.uid}"
+        val payload = opaqueStore.withOpaque(accountScope, requestedModel, openAiBody)
+        val headers = chatHeaders(token, payload)
         val conn = try {
             HttpSupport.open(
                 url = "$chatBaseUrl/chat/completions",
                 method = "POST",
                 headers = headers,
-                body = openAiBody,
+                body = payload,
                 connectTimeoutMs = CONNECT_TIMEOUT_MS,
                 readTimeoutMs = READ_TIMEOUT_MS,
             )
@@ -202,7 +210,7 @@ class CopilotProvider(
             hooks.onLog("GitHub Copilot 请求异常：${NetworkErrorText.logText(e, HOST)}")
             return FailedChatCall(0, NetworkErrorText.describe(e, HOST))
         }
-        return finishChat(conn, status, streaming, requestedModel)
+        return finishChat(conn, status, streaming, requestedModel, accountScope)
     }
 
     private fun finishChat(
@@ -210,6 +218,7 @@ class CopilotProvider(
         status: Int,
         streaming: Boolean,
         requestedModel: String,
+        accountScope: String,
     ): ChatCall {
         if (status !in 200..299) {
             val errorBody = runCatching { HttpSupport.readLimited(conn.errorStream) }.getOrDefault("")
@@ -220,10 +229,16 @@ class CopilotProvider(
         val stream = conn.inputStream
         if (contentType.contains("event-stream", ignoreCase = true)) {
             if (streaming) {
-                return StreamingChatCall(status, stream) { conn.disconnect() }
+                return StreamingChatCall(
+                    status,
+                    opaqueStore.tapSseStream(stream, accountScope, requestedModel),
+                ) { conn.disconnect() }
             }
             val aggregated = try {
-                OpenAiSseAggregator.aggregate(stream, requestedModel)
+                OpenAiSseAggregator.aggregate(
+                    opaqueStore.tapSseStream(stream, accountScope, requestedModel),
+                    requestedModel,
+                )
             } finally {
                 conn.disconnect()
             }
@@ -238,6 +253,8 @@ class CopilotProvider(
         conn.disconnect()
         if (text.isBlank()) return emptyUpstreamFailure(status, contentType)
         val completion = rewriteCompletionModel(text, requestedModel)
+        runCatching { JsonParser.parseString(completion).asJsonObject }.getOrNull()
+            ?.let { opaqueStore.observeCompletion(accountScope, requestedModel, it) }
         if (streaming) {
             return StreamingChatCall(
                 status,

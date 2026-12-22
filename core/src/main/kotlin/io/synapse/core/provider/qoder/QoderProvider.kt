@@ -86,11 +86,13 @@ class QoderProvider(
     override fun listModels(account: ProviderAccount?): ProviderModelCatalogView {
         val credential = account?.let { parseQoderCredential(it.secret) }
             ?: return ProviderModelCatalogView(emptyList(), fromFallback = false, error = "")
+        val identity = QoderModelIdentity.from(credential)
         val models = credential.models.mapNotNull { (key, json) ->
             val entry = runCatching { JsonParser.parseString(json).asJsonObject }.getOrNull()
             ProviderModel(
-                id = key,
-                name = credential.modelNames[key] ?: key,
+                // 对外用官方展示名（如 `GLM-5.3`），上游 key 只留内部下发用；同名冲突加 ` (key)`
+                id = identity.publicId(key),
+                name = identity.displayName(key),
                 contextWindow = QoderCatalog.contextWindow(entry),
                 extra = buildMap {
                     put("endpoint", "chat")
@@ -138,7 +140,11 @@ class QoderProvider(
             ?: return FailedChatCall(400, "请求体不是合法 JSON")
         val streaming = isStreamingBody(openAiBody)
         val requestedModel = requestedModelOf(openAiBody)
-        val modelKey = pickModel(credential, resolveModel(requestedModel))
+        // 客户端写的是对外展示名（`Qoder/GLM-5.3`）时还原回上游 key（`gmodel`）；
+        // 直接写原始 key 的旧用法原样命中。
+        val bareModel = resolveModel(requestedModel)
+        val identity = QoderModelIdentity.from(credential)
+        val modelKey = pickModel(credential, identity.upstreamKey(bareModel) ?: bareModel)
         if (modelKey.isEmpty()) {
             return FailedChatCall(
                 400,

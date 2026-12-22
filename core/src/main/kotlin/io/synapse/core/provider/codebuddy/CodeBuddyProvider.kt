@@ -49,6 +49,7 @@ import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 /**
  * 腾讯 WorkBuddy / CodeBuddy（`copilot.tencent.com`，国际版 `workbuddy.ai`）。
@@ -208,7 +209,47 @@ class CodeBuddyProvider internal constructor(
             status in 400..499 -> ErrorKind.CLIENT
             else -> ErrorKind.CLIENT
         }
-        return UpstreamError(kind, message.ifEmpty { "上游 HTTP $status" + bodySnippet(body) })
+        val cooldownMs = if (kind == ErrorKind.MODEL_LIMIT) {
+            modelResetCooldownMs(message.ifEmpty { body }, nowMillis())
+        } else {
+            0L
+        }
+        return UpstreamError(
+            kind,
+            message.ifEmpty { "上游 HTTP $status" + bodySnippet(body) },
+            cooldownMs = cooldownMs,
+        )
+    }
+
+    /**
+     * 从「该模型频率超限」的文案里解析**明确的重置时刻**，返回距 [now] 的毫秒数。
+     *
+     * 上游原话形如：
+     * - 中文：`您的使用量已超出频率限制，将在 2026-10-31 19:26:07 UTC+8 重置`
+     * - 英文：`usage exceeds frequency limit, but don't worry, your usage will reset at 2026-10-31 19:26:07 UTC+8, ...`
+     *
+     * 文案里的时间带 `UTC±X` 时区：按 UTC 解析后减去 `sign * 偏移` 得到真实时刻
+     * （`UTC+8` 的本地时刻比 UTC 早 8 小时）。只在「解析成功、是未来、且不超过
+     * [MAX_RESET_WINDOW_MS]」时采用；解析不到或时间离谱返回 0，调用方退回默认冷却。
+     */
+    private fun modelResetCooldownMs(text: String, now: Long): Long {
+        val match = MODEL_RESET_AT_REGEX.find(text) ?: return 0L
+        val parts = match.groupValues
+        val formatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+            isLenient = false
+        }
+        val base = runCatching {
+            formatter.parse("${parts[1]}-${parts[2]}-${parts[3]} ${parts[4]}:${parts[5]}:${parts[6]}")
+        }.getOrNull()?.time ?: return 0L
+        val sign = if (parts[7] == "-") -1 else 1
+        val offsetHours = parts[8].toIntOrNull() ?: return 0L
+        val offsetMinutes = parts[9].ifEmpty { "0" }.toIntOrNull() ?: return 0L
+        if (offsetHours > 14 || offsetMinutes > 59) return 0L
+        val resetAt = base - sign * (offsetHours * 60L + offsetMinutes) * 60_000L
+        val delta = resetAt - now
+        if (delta <= 0L || delta > MAX_RESET_WINDOW_MS) return 0L
+        return delta
     }
 
     /**
@@ -1618,7 +1659,23 @@ class CodeBuddyProvider internal constructor(
             "rate limit exceeded for this model",
             "该模型已超限",
             "模型使用频率",
+            "您的使用量已超出频率限制",
+            "使用量已超出频率限制",
         )
+
+        /**
+         * 频率限制文案里的「重置时刻」：`(?:您的使用量已超出频率限制，将在 |usage exceeds
+         * frequency limit, but don't worry, your usage will reset at )` + `YYYY-MM-DD
+         * HH:mm:ss UTC±X`。与 All-in 的 WorkBuddyQuotaCooldown 同一口径：只认这句
+         * 固定文案后面的时间，避免把错误体里别的时刻误当重置时间。
+         */
+        private val MODEL_RESET_AT_REGEX = Regex(
+            """(?:您的使用量已超出频率限制[，,]\s*将在\s*|usage\s+exceeds\s+frequency\s+limit[,，]\s*but\s+don['’]t\s+worry[,，]\s*your\s+usage\s+will\s+reset\s+at\s+)(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})\s*(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?(?![\w:+-])""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        /** 重置时刻的合理窗口上限：24 小时 + 5 分钟（与 All-in 对齐）。 */
+        private const val MAX_RESET_WINDOW_MS = 24L * 60L * 60L * 1000L + 5L * 60L * 1000L
 
         /** 刷新失败后的冷却秒数：期间不再重打上游刷新端点。 */
         const val REFRESH_COOLDOWN_SECONDS = 60L

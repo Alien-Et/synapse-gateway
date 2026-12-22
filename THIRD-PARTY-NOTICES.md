@@ -173,6 +173,51 @@
   SOFTWARE.
   ```
 
+### 10. All-in
+
+- 地址：https://github.com/xunianooo/All-in
+- 作者：xunianooo（Gaeul）
+- 许可证：MIT
+- 借鉴内容（供应商细节与模型命名规则，本项目为 Kotlin 重写，未复制其 Java 工程结构）：
+  - WorkBuddy/CodeBuddy 频率限制「重置时刻」冷却：从中文/英文限流文案里解析
+    `YYYY-MM-DD HH:mm:ss UTC±X`、按偏移换算 epoch、限定未来且不超过 24h+5min
+    （`core/.../provider/codebuddy/CodeBuddyProvider.kt` 的 `MODEL_RESET_AT_REGEX`）
+  - Copilot `reasoning_opaque` 跨轮绑定规则：模型作用域归一化（小写、去 `provider/` 前缀、
+    `gemini-4` / `gemini-4-*` 共享）、按「账号 + 模型 + tool_call id」存 seal、
+    只回填缺 `reasoning_opaque` 且所有 tool_call id 指向同一 seal 的 assistant 消息、
+    SSE `FilterInputStream` 旁路嗅探与有界约束（`core/.../provider/copilot/CopilotOpaqueStore.kt`）
+  - Qoder 对外模型名规则：`/v1/models` 用目录官方 `display_name` 作为公开 id，
+    重名或撞上原始 key 时追加 ` (key)` 消歧、仍冲突退回 key、旧 key 兼容
+    （`core/.../provider/qoder/QoderModelIdentity.kt`；本项目另加了展示名含 `/` 退回 key
+    与大小写不敏感回退）
+
+  按 MIT 要求，随附其许可全文：
+
+  ```
+  MIT License
+
+  Copyright (c) 2025 Gaeul
+  Portions Copyright (c) Magpie contributors (https://github.com/yetone/magpie)
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+  ```
+
 ## 二、官方文档与官方客户端（非代码借鉴）
 
 | 来源 | 用途 | 位置 |
