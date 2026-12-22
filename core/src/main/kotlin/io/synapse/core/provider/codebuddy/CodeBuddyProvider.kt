@@ -166,12 +166,15 @@ class CodeBuddyProvider internal constructor(
         val contentType = conn.contentType.orEmpty()
         val stream = conn.inputStream
         if (contentType.contains("event-stream", ignoreCase = true)) {
+            // 安全过滤拒绝时上游会把一句道歉当正文流出来并给 finish_reason=content_filter：
+            // 把这句话摘掉、保留 finish/usage，避免客户端把它当成正常回答。
+            val filtered = CodeBuddyFilterRefusalStream(stream)
             if (streaming) {
-                val body = if (restoreNames.isEmpty()) stream else ToolNameRestoringStream(stream, restoreNames)
+                val body = if (restoreNames.isEmpty()) filtered else ToolNameRestoringStream(filtered, restoreNames)
                 return StreamingChatCall(status, body) { conn.disconnect() }
             }
             val aggregated = try {
-                OpenAiSseAggregator.aggregate(stream, model)
+                OpenAiSseAggregator.aggregate(filtered, model)
             } finally {
                 conn.disconnect()
             }

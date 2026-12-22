@@ -205,6 +205,14 @@
     0.5 个百分点同桶打散、覆盖不全时统一回退（`core/.../gateway/AccountRoutingPolicy.kt`；
     本项目简化：无近期 Token 调度与在途租约，并列按优先级 / 余额打散，不做短窗口速率上限，
     额度包只按现有 `QuotaPack` 字段计算）
+  - Qoder「额度耗尽 + 目录把模型标成关闭」的 429 判定规则：请求时实时重读目录、
+    `statedOffKeys` 只认 boolean false / 数字 0、用量信封三个池同时见底才确认，回 429 文案
+    （`core/.../provider/qoder/QoderCatalog.kt` 的 `QoderRefusal` 与
+    `QoderProvider.disabledModelQuotaRefusal`）
+  - WorkBuddy/CodeBuddy 流式安全过滤拒绝文案抑制规则：前缀压住（hold）、出现工具调用或正文
+    偏离即放开、`content_filter` 时摘掉 `delta.content` 并保留 finish/usage、无 finish 结束时
+    原样吐出、缓冲上限 2048 事件 / 8 MiB、移除空 `tool_calls` 数组
+    （`core/.../provider/codebuddy/CodeBuddyFilterRefusalStream.kt`）
 
   按 MIT 要求，随附其许可全文：
 

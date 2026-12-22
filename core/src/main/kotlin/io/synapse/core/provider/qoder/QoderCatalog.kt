@@ -64,7 +64,12 @@ internal object QoderCatalog {
             kept.add(entry)
         }
         if (kept.isEmpty()) return null
-        return QoderCatalogSnapshot(entries = kept, disabled = disabled, paidAllOff = paidOff && !paidOn)
+        return QoderCatalogSnapshot(
+            entries = kept,
+            disabled = disabled,
+            paidAllOff = paidOff && !paidOn,
+            statedOffKeys = statedOffKeys(entries),
+        )
     }
 
     /** 按上游客户端的场景合并顺序摊平。 */
@@ -204,6 +209,11 @@ internal data class QoderCatalogSnapshot(
      * 它只是**线索**，判定「额度用完」还要用量信封一起确认（见 [QoderRefusal]）。
      */
     val paidAllOff: Boolean,
+    /**
+     * 目录**明确**标成关闭的模型 key（只认 boolean false 或数字 0，字符串 `"false"` 不算）。
+     * 用于「额度耗尽 + 模型被关闭」的 429 判定；与 [disabled] 的区别是这里不做宽松判定。
+     */
+    val statedOffKeys: Set<String> = emptySet(),
 ) {
     val isEmpty: Boolean get() = entries.isEmpty()
 
@@ -249,5 +259,16 @@ internal object QoderRefusal {
         if (liveOff == null || !liveOff.contains(key)) return null
         if (spent.isEmpty()) return null
         return "Qoder 额度已用完（$spent），上游已把这个模型下架，等额度刷新后自动恢复"
+    }
+
+    /** 命中时转成网关可识别的 QUOTA 拒绝（429）；未命中返回 null（保持原流程）。 */
+    fun refusal(liveOff: Set<String>?, model: String, spent: String): QoderFailure.Refusal? {
+        val message = disabledModel(liveOff, model, spent) ?: return null
+        return QoderFailure.Refusal(
+            kind = io.synapse.core.provider.ErrorKind.QUOTA,
+            status = QUOTA_STATUS,
+            message = message,
+            code = "",
+        )
     }
 }

@@ -155,6 +155,16 @@ class QoderProvider(
             runCatching { JsonParser.parseString(it).asJsonObject }.getOrNull()
         }
 
+        // 额度耗尽时上游有时不报错，而是把付费模型在目录里标成关闭。只有「当场读到的目录
+        // 明确关闭这个模型 + 用量信封三个池全部用完」同时成立才回 429，让调度层换号；
+        // 任一读不到 / 不成立都保持原流程（不凭空造拒绝）。
+        if (entry == null) {
+            disabledModelQuotaRefusal(credential, modelKey)?.let { refusal ->
+                hooks.onLog("Qoder 额度耗尽且模型已关闭：$modelKey")
+                return FailedChatCall(refusal.status, errorJson(refusal, "application/json"))
+            }
+        }
+
         // 图片：模型不声明 is_vl 就直接拒（上游对不支持的模型发图会 500，不是 400）
         if (QoderProtocol.hasImages(openAi) && entry != null && !QoderCatalog.vision(entry)) {
             return FailedChatCall(
@@ -460,6 +470,25 @@ class QoderProvider(
     private fun pickModel(credential: QoderCredential, requested: String): String {
         if (requested.isNotEmpty()) return requested
         return credential.models.keys.firstOrNull().orEmpty()
+    }
+
+    /**
+     * 请求时确认「额度用完 + 目录明确关闭这个模型」。
+     *
+     * 只信本次当场读到的目录（不用凭证里缓存的那份：额度刷新后上游会把模型重新打开），
+     * 且用量信封必须三个池全部用完；任一读不到 / 不成立返回 null。
+     * 两个读取函数可注入，供单测替换网络。
+     */
+    internal fun disabledModelQuotaRefusal(
+        credential: QoderCredential,
+        modelKey: String,
+        readCatalog: (QoderCredential) -> QoderCatalogSnapshot = QoderApi::catalog,
+        readUsage: (QoderCredential) -> JsonObject = QoderApi::usage,
+    ): QoderFailure.Refusal? {
+        val live = runCatching { readCatalog(credential) }.getOrNull() ?: return null
+        if (modelKey !in live.statedOffKeys) return null
+        val envelope = runCatching { readUsage(credential) }.getOrNull() ?: return null
+        return QoderRefusal.refusal(live.statedOffKeys, modelKey, QoderUsage.spent(envelope))
     }
 
     private fun errorTypeOf(refusal: QoderFailure.Refusal): String = when {
