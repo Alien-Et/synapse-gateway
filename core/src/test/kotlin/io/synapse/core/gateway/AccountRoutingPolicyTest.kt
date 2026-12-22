@@ -139,6 +139,16 @@ class AccountRoutingPolicyTest {
     }
 
     @Test
+    fun `pace 快照覆盖不全时统一退回余额而不是把无快照账号排最后`() {
+        val nowMs = 1_000_000_000L
+        val nowSec = nowMs / 1000
+        val statuses = listOf(status("a", credits = 10), status("b", credits = 1000))
+        // a 有到期快照（压力很大），b 没有快照：不能把「读不到」当成 0 压力排在最后
+        val hints = mapOf("a" to snapshot(80.0, expireAtSeconds = nowSec + 20 * 60))
+        assertEquals(listOf("b", "a"), AccountRoutingPolicy.rank("pace", statuses, { hints[it] }, nowMs))
+    }
+
+    @Test
     fun `已过期额度包不产生到期压力`() {
         val nowMs = 1_000_000_000L
         val snap = snapshot(50.0, expireAtSeconds = nowMs / 1000 - 5)

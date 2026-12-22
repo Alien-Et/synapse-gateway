@@ -243,12 +243,19 @@ class GatewayEngine(
     /** 账号路由策略（轮流 / 用量均衡 / 到期优先）的额度快照缓存与刷新节流。仅内存。 */
     internal val accountRouting = AccountRoutingPolicy(nowMillis)
 
-    /** 账号路由快照刷新线程：单线程 + 有界队列（16 条），只在选择 usage / pace 时才会用到。 */
+    /**
+     * 账号路由快照刷新线程：单线程 + 有界队列（16 条），只在选择 usage / pace 时才会用到。
+     *
+     * 队列满时必须抛 [java.util.concurrent.RejectedExecutionException]（AbortPolicy）：
+     * [scheduleRoutingHints] 在 catch 里回滚 `inFlight`。不能用 DiscardPolicy —— 它静默丢弃任务、
+     * 不抛异常，任务里的 `finally { finishAttempt }` 永远不执行，该账号的 inFlight 会永久残留，
+     * 之后 beginAttempt 恒为 false、快照再也不刷新（usage / pace 整体退回按余额）。
+     */
     internal val routingHintExecutor = ThreadPoolExecutor(
         1, 1, 0L, TimeUnit.MILLISECONDS,
         java.util.concurrent.ArrayBlockingQueue(AccountRoutingPolicy.MAX_QUEUED),
         { runnable -> Thread(runnable, "routing-hints").apply { isDaemon = true } },
-        ThreadPoolExecutor.DiscardPolicy(),
+        ThreadPoolExecutor.AbortPolicy(),
     )
 
     /**
@@ -465,10 +472,17 @@ class GatewayEngine(
      * 只读缓存，**绝不触发上游请求**：这个值只用于「按额度」策略挑跨供应商候选，
      * 挑选发生在一个请求的失败路径上，绝不能为了排序再打一轮额度接口。
      * 未知时返回 null（不是 0）——「不知道」不该被当成「没有额度」。
+     *
+     * [region] 非空时只合计该区域的账号：区域型供应商（腾讯 / 字节）的国内与国外是两条
+     * 不同候选，不按区域过滤的话两边拿到的是同一个「整家余额」，分不出哪边更宽裕。
      */
-    fun cachedCreditsOf(providerId: String): Long? {
+    fun cachedCreditsOf(providerId: String, region: String? = null): Long? {
         val statuses = pool.statuses(providerId)
-        val known = statuses.filter { it.creditsKnown }
+        val regionAware = if (region == null) null
+        else registry.get(providerId) as? io.synapse.core.provider.RegionAwareSupport
+        val inRegion: Set<String>? = if (region == null || regionAware == null) null
+        else pool.accounts(providerId).filter { regionAware.regionOf(it) == region }.map { it.uid }.toSet()
+        val known = statuses.filter { it.creditsKnown && (inRegion == null || it.uid in inRegion) }
         if (known.isEmpty()) return null
         return known.sumOf { it.credits }
     }

@@ -191,6 +191,9 @@ class AccountRoutingPolicy internal constructor(
                 )
             }
             if (mode != PACE) return usageOrder.map { it.uid }
+            // 覆盖不全时与 usage 一样统一退回按余额：没有快照的账号不是「0 压力」，
+            // 继续按 pressure 排序会把它永远排在最后（把「读不到」当成了已知最不急）。
+            if (!complete) return usageOrder.map { it.uid }
 
             val pressures = HashMap<String, Double>(statuses.size)
             var anyPressure = false

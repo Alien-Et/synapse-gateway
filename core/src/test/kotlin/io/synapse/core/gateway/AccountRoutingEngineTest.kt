@@ -91,6 +91,33 @@ class AccountRoutingEngineTest {
         assertEquals("b", engine.pickAccount("p")?.uid)
     }
 
+    private class RegionPacksProvider : Provider, RegionAwareSupport {
+        override val id = "rp"
+        override val displayName = "rp"
+        override val authKind = AuthKind.NONE
+        override fun listModels(account: ProviderAccount?) = ProviderModelCatalogView(emptyList(), true, "")
+        override fun resolveModel(requested: String) = requested
+        override fun classify(status: Int, body: String) = UpstreamError(ErrorKind.CLIENT, body)
+        override fun openChat(account: ProviderAccount, openAiBody: String): ChatCall =
+            throw UnsupportedOperationException()
+        override fun regionOf(account: ProviderAccount): String? =
+            if (account.uid == "cn") "cn" else "global"
+        override fun regions(): List<String> = listOf("cn", "global")
+    }
+
+    @Test
+    fun `cachedCreditsOf 按区域分别合计缓存余额`() {
+        val engine = GatewayEngine(InMemoryKeyValueStore())
+        engine.registry.register(RegionPacksProvider())
+        engine.pool.upsert(ProviderAccount("rp", "cn", "国内号", "{}"))
+        engine.pool.upsert(ProviderAccount("rp", "gl", "国外号", "{}"))
+        engine.pool.updateCredits("rp", "cn", 100)
+        engine.pool.updateCredits("rp", "gl", 900)
+        assertEquals(100L, engine.cachedCreditsOf("rp", "cn"))
+        assertEquals(900L, engine.cachedCreditsOf("rp", "global"))
+        assertEquals(1000L, engine.cachedCreditsOf("rp"))
+    }
+
     @Test
     fun `区域型供应商的选号同样应用路由策略`() {
         val provider = PacksProvider(

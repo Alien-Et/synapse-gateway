@@ -448,14 +448,20 @@ class GatewayHttpServer(
             )
         }
 
+        // 与 /v1/chat/completions 的选号参数保持一致：跨区域开关同样生效，
+        // 补位那次也要带 model（排除模型冷却中的号）与 allowCrossRegion。
+        val passthroughCrossRegion = engine.failoverSettings().crossRegionFailover
         val account = engine.pickAccount(
             route.providerId, region = route.region, skipEmptyCredits = true, model = route.model,
-        ) ?: engine.pickAccount(route.providerId, region = route.region)
-            ?: return errorResponse(
-                503,
-                "no_healthy_account",
-                "${routeLabelOf(route.providerId, route.region)} 没有可用账号",
-            )
+            allowCrossRegion = passthroughCrossRegion,
+        ) ?: engine.pickAccount(
+            route.providerId, region = route.region, model = route.model,
+            allowCrossRegion = passthroughCrossRegion,
+        ) ?: return errorResponse(
+            503,
+            "no_healthy_account",
+            "${routeLabelOf(route.providerId, route.region)} 没有可用账号",
+        )
 
         val call = try {
             provider.passthrough(account, session.method.name, normalizedPath, body.ifEmpty { null })
@@ -511,7 +517,9 @@ class GatewayHttpServer(
                     endpoint.allPaths.any { it.equals(path, ignoreCase = true) }
                 }
             ) continue
-            if (engine.pool.size(provider.id) <= 0) continue
+            // 必须真的能用：供应商已停用、或账号全部停用 / 凭证失效时选它没有意义
+            if (!engine.providerSettings(provider.id).enabled) continue
+            if (engine.pool.statuses(provider.id).none { it.usable }) continue
             return Route(provider.id, "", null)
         }
         return null
@@ -687,13 +695,13 @@ class GatewayHttpServer(
                     currentProviderId = currentRoute.providerId,
                     model = currentRoute.model,
                     attempted = crossProviderTried,
-                    creditsOf = { candidate -> engine.cachedCreditsOf(candidate.providerId) },
+                    creditsOf = { candidate -> engine.cachedCreditsOf(candidate.providerId, candidate.region) },
                 )
             } else {
                 crossProviderDecider.decide(
                     trigger = trigger,
                     attempted = crossProviderTried,
-                    creditsOf = { candidate -> engine.cachedCreditsOf(candidate.providerId) },
+                    creditsOf = { candidate -> engine.cachedCreditsOf(candidate.providerId, candidate.region) },
                 )
             } ?: return false
             val candidate = verdict.candidate
@@ -1387,12 +1395,18 @@ class GatewayHttpServer(
                         // 「整家没额度」的告警永远升级不上去。
                         val hasCreditAccount = engine.pickAccount(
                             currentRoute.providerId, tried, currentRoute.region, skipEmptyCredits = true,
+                            model = resolvedModel,
                             allowCrossRegion = failoverCfg.crossRegionFailover,
                             allowEmptyCreditFallback = false,
                         ) != null
-                        // 还有别的号没试过（即使额度也是 0，但没试过）→ 还能再试一把
+                        // 还有别的号没试过（即使额度也是 0，但没试过）→ 还能再试一把。
+                        // 必须带 model：该模型在冷却中的号选号时会跳过，不能算「还能换」，
+                        // 否则告警等级会误报成 ACCOUNT_EXHAUSTED。
                         val hasUntriedAccount = engine
-                            .pickAccount(currentRoute.providerId, tried, currentRoute.region, allowCrossRegion = failoverCfg.crossRegionFailover) != null
+                            .pickAccount(
+                                currentRoute.providerId, tried, currentRoute.region,
+                                model = resolvedModel, allowCrossRegion = failoverCfg.crossRegionFailover,
+                            ) != null
 
                         val continuesInProvider = hasCreditAccount || hasUntriedAccount
                         engine.quotaAlerts.emit(

@@ -3,6 +3,7 @@ package io.synapse.core.provider.qoder
 import com.google.gson.JsonParser
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -67,7 +68,20 @@ class QoderCodecTest {
         val snapshot = QoderCatalog.parseRoot(root)
         // 上游客户端按 JS 真值读 enable：字符串 "false" 是真值 → 这个模型是「开着」的。
         // 按字符串判会把上游正常提供的模型判成不可用。
-        assertEquals(0, snapshot?.entries?.size ?: 0)
+        assertNotNull(snapshot)
+        assertEquals(listOf("m"), snapshot.entries.map { QoderCatalog.modelKey(it.get("key")) })
+        assertFalse(snapshot.disabled.containsKey("m"))
+    }
+
+    @Test
+    fun `enable 按 JS 真值语义：数字 1 是开、0 是关、缺省是关`() {
+        val root = JsonParser.parseString(
+            """{"app":[{"key":"a","enable":1},{"key":"b","enable":0},{"key":"c"}]}""",
+        ).asJsonObject
+        val snapshot = QoderCatalog.parseRoot(root)
+        assertNotNull(snapshot)
+        assertEquals(listOf("a"), snapshot.entries.map { QoderCatalog.modelKey(it.get("key")) })
+        assertEquals(setOf("b", "c"), snapshot.disabled.keys)
     }
 
     @Test

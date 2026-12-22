@@ -4,6 +4,7 @@ import com.google.gson.JsonParser
 import io.synapse.core.provider.ErrorKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -32,13 +33,16 @@ class QoderDisabledModelQuotaTest {
               {"key":"b","enable":0},
               {"key":"c","enable":"false"},
               {"key":"d","enable":true},
-              {"key":"e"}
+              {"key":"e"},
+              {"key":"f","enable":1}
             ]}
             """.trimIndent(),
         )
         assertEquals(setOf("a", "b"), snap.statedOffKeys)
-        // disabled 是宽松展示口径（仍包含字符串 false 与缺省字段）
-        assertTrue(snap.disabled.containsKey("c"))
+        // enable 按 JS 真值语义：字符串 "false" 与数字 1 都是「开着」；缺省是关
+        assertFalse(snap.disabled.containsKey("c"))
+        assertFalse(snap.disabled.containsKey("f"))
+        assertTrue(snap.disabled.containsKey("e"))
     }
 
     @Test

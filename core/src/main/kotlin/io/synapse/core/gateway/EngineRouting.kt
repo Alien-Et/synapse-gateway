@@ -241,6 +241,10 @@ internal fun GatewayEngine.scheduleRoutingHints(providerId: String, region: Stri
         for (account in pool.accounts(providerId)) {
             if (statusByUid[account.uid]?.usable != true) continue
             if (regionAware != null && regionAware.regionOf(account) != region) continue
+            // 容量检查放在每个账号 beginAttempt 之前：队列满了就不再占坑
+            // （先 beginAttempt 再被拒绝会白记 lastAttempt，还要多等 60 秒；并发下仍可能被拒，
+            // 由 execute 抛 RejectedExecutionException 走下面的 catch 回滚 inFlight）。
+            if (routingHintExecutor.queue.remainingCapacity() <= 0) break
             if (!accountRouting.beginAttempt(providerId, account.uid, now)) continue
             val uid = account.uid
             try {

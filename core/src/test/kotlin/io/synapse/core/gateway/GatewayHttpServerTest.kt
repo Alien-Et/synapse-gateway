@@ -4,14 +4,18 @@ import io.synapse.core.InMemoryKeyValueStore
 import io.synapse.core.provider.AuthKind
 import io.synapse.core.provider.ChatCall
 import io.synapse.core.provider.ErrorKind
+import io.synapse.core.provider.FailedChatCall
 import io.synapse.core.provider.Provider
 import io.synapse.core.provider.ProviderAccount
 import io.synapse.core.provider.ProviderModelCatalogView
 import io.synapse.core.provider.UpstreamError
 import java.io.ByteArrayOutputStream
 import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** 直接对真实 HTTP 端口发请求，覆盖路由、鉴权与请求体解析。 */
@@ -232,6 +236,78 @@ class GatewayHttpServerTest {
             )
             assertTrue(response.startsWith("HTTP/1.1 200 OK"), response.lineSequence().first())
             assertTrue(response.contains("\"providers\":"))
+        }
+    }
+
+    /** 一律回 429 QUOTA 的供应商（用来验证额度分支的告警等级）。 */
+    private class AlwaysQuotaProvider : Provider {
+        override val id = "mcloud"
+        override val displayName = "灵犀"
+        override val authKind = AuthKind.NONE
+        val calls = AtomicInteger(0)
+        override fun listModels(account: ProviderAccount?) = ProviderModelCatalogView(emptyList(), true, "")
+        override fun resolveModel(requested: String) = requested
+        override fun classify(status: Int, body: String) = UpstreamError(ErrorKind.QUOTA, body.ifEmpty { "额度耗尽" })
+        override fun openChat(account: ProviderAccount, openAiBody: String): ChatCall {
+            calls.incrementAndGet()
+            return FailedChatCall(429, """{"error":{"message":"quota exhausted","type":"insufficient_quota"}}""")
+        }
+    }
+
+    /** 只声明语音转写透传的供应商（无 model 端点用）。 */
+    private class TranscriptionOnlyProvider : Provider {
+        override val id = "custom:test"
+        override val displayName = "测试自定义"
+        override val authKind = AuthKind.NONE
+        override val passthroughPaths = setOf("/v1/audio/transcriptions")
+        override fun listModels(account: ProviderAccount?) = ProviderModelCatalogView(emptyList(), true, "")
+        override fun resolveModel(requested: String) = requested
+        override fun classify(status: Int, body: String) = UpstreamError(ErrorKind.CLIENT, body)
+        override fun openChat(account: ProviderAccount, openAiBody: String): ChatCall =
+            throw UnsupportedOperationException()
+        override fun passthrough(account: ProviderAccount, method: String, path: String, body: String?): ChatCall =
+            FailedChatCall(200, "")
+    }
+
+    @Test
+    fun `QUOTA 且同家只剩模型冷却中的号时按整家没额度告警`() {
+        val levels = CopyOnWriteArrayList<QuotaAlert.Level>()
+        val quotaProvider = AlwaysQuotaProvider()
+        withServer(configure = { engine ->
+            engine.registry.register(quotaProvider)
+            engine.pool.upsert(ProviderAccount("mcloud", "u1", "号1", "{}"))
+            engine.pool.upsert(ProviderAccount("mcloud", "u2", "号2", "{}"))
+            engine.pool.updateCredits("mcloud", "u1", 100)
+            engine.pool.updateCredits("mcloud", "u2", 100)
+            // u2 这个号该模型在冷却中：选号会跳过它，不能算「还有号可换」
+            engine.modelCooldownOf().markCooling("mcloud", "u2", "m", 600_000)
+            engine.quotaAlerts.addListener { _, level -> levels.add(level) }
+        }) { port ->
+            val response = post(port, """{"model":"灵犀/m","messages":[{"role":"user","content":"hi"}]}""")
+            assertTrue(response.startsWith("HTTP/1.1 429"), response.lineSequence().first())
+            assertTrue(levels.contains(QuotaAlert.Level.PROVIDER_EXHAUSTED), levels.toString())
+            assertFalse(levels.contains(QuotaAlert.Level.ACCOUNT_EXHAUSTED), levels.toString())
+            assertEquals(1, quotaProvider.calls.get(), "不该再重复挑同一个已耗尽账号重试")
+        }
+    }
+
+    @Test
+    fun `无 model 透传端点跳过已停用账号的供应商`() {
+        withServer(configure = { engine ->
+            engine.registry.register(TranscriptionOnlyProvider())
+            engine.pool.upsert(ProviderAccount("custom:test", "u1", "号1", "{}"))
+            engine.pool.setEnabled("custom:test", "u1", false, "手动停用")
+        }) { port ->
+            val response = send(
+                port,
+                "POST /v1/audio/transcriptions HTTP/1.1\r\n" +
+                    "Host: 127.0.0.1\r\n" +
+                    "Content-Type: application/json\r\n" +
+                    "Content-Length: 2\r\n" +
+                    "Connection: close\r\n\r\n{}",
+            )
+            assertTrue(response.startsWith("HTTP/1.1 404"), response.lineSequence().first())
+            assertTrue(response.contains("provider_not_found"))
         }
     }
 }

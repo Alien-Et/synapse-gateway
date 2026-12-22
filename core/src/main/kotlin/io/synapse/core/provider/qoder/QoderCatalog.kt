@@ -1,5 +1,6 @@
 package io.synapse.core.provider.qoder
 
+import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import io.synapse.core.util.arrayOrNull
 import io.synapse.core.util.stringOrNull
@@ -50,9 +51,8 @@ internal object QoderCatalog {
         for (entry in entries) {
             val key = modelKey(entry.get("key"))
             if (key.isEmpty()) continue
-            val enabled = entry.get("enable")?.let {
-                it.isJsonPrimitive && it.asJsonPrimitive.isBoolean && it.asBoolean
-            } ?: false
+            // 按上游客户端的 JS 真值语义读 enable：字符串 "false" 是真值（开着）、数字 0 是关。
+            val enabled = truthy(entry.get("enable"))
             val free = freeOf(entry)
             if (!free) {
                 if (enabled) paidOn = true else paidOff = true
@@ -100,6 +100,28 @@ internal object QoderCatalog {
             ordered.putAll(merged)
         }
         return ordered.values.toList()
+    }
+
+    /**
+     * 按上游客户端的 JS 真值语义读 `enable`：
+     * boolean → 原值；数字 → 非 0；字符串 → 非空；对象 / 数组 → true；缺省 / null → false。
+     *
+     * 字符串 `"false"` 在 JS 里是真值 → 开着（按字符串判会把上游正常提供的模型判成不可用，
+     * 见 docs/08）；只有 boolean `false` 或数字 `0` 才算「明确关闭」（[statedOffKeys]）。
+     */
+    private fun truthy(element: JsonElement?): Boolean {
+        if (element == null || element.isJsonNull) return false
+        if (!element.isJsonPrimitive) return true
+        val primitive = element.asJsonPrimitive
+        return when {
+            primitive.isBoolean -> primitive.asBoolean
+            primitive.isNumber -> {
+                val value = primitive.asDouble
+                value != 0.0 && !value.isNaN()
+            }
+            primitive.isString -> primitive.asString.isNotEmpty()
+            else -> true
+        }
     }
 
     /** 目录条目是否「免费」（`price_factor == 0` 且没有生效中的原价促销，或 `is_free`）。 */
