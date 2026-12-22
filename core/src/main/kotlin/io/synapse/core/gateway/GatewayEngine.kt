@@ -237,6 +237,9 @@ class GatewayEngine(
     /** 模型级冷却表：该 (供应商, 模型) 暂时不可用时直接跳过，换号无意义。仅内存。 */
     internal val modelCooldown = io.synapse.core.failover.ModelCooldownTracker(nowMillis)
 
+    /** 会话粘性：同一对话优先沿用上次成功的账号。仅内存，重启清空。 */
+    internal val sessionAffinity = SessionAffinity(nowMillis)
+
     /**
      * 模型禁用表：**跨账号**禁用某个模型 N 小时。
      *

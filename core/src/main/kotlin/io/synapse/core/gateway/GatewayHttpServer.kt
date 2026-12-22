@@ -1,5 +1,6 @@
 package io.synapse.core.gateway
 
+import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import io.synapse.core.pool.AccountPool
@@ -570,6 +571,12 @@ class GatewayHttpServer(
         val streaming = peek.get("stream")?.asBoolean ?: false
         val requestedModel = peek.get("model")?.asString.orEmpty()
 
+        // 会话粘性：同一个对话优先沿用上次成功的账号（显式会话标识优先，否则按完整历史衔接；
+        // 绑定失效 / 冷却 / 停用 / 额度为 0 时选号过滤照常生效，成功后绑定更新）。
+        val affinityProbe = engine.sessionAffinity.probe(peek, session.headers, requestedModel)
+        fun affinityUid(providerId: String, region: String?): String? =
+            engine.sessionAffinity.preferredUid(affinityProbe, providerId, region)
+
         // 路由结果 null 只有两种情况，分开报错才看得出该干什么：
         // ① 真没传 model；② 传了但网关没有任何供应商能认出这个模型。
         if (requestedModel.isBlank()) {
@@ -751,6 +758,7 @@ class GatewayHttpServer(
                     providerId, tried, currentRoute.region,
                     skipEmptyCredits = true, model = resolvedModel,
                     allowCrossRegion = failoverCfg.crossRegionFailover,
+                    preferredUid = affinityUid(providerId, currentRoute.region),
                 )
                 if (alt != null) {
                     breakerAccountOverride = alt
@@ -905,6 +913,7 @@ class GatewayHttpServer(
                     val candidate = engine.pickAccount(
                         currentRoute.providerId, tried, currentRoute.region, skipEmptyCredits = true,
                         model = resolvedModel, allowCrossRegion = failoverCfg.crossRegionFailover,
+                        preferredUid = affinityUid(currentRoute.providerId, currentRoute.region),
                     ) ?: break
                     val handle = engine.concurrencyGate.tryAcquireNow("${currentRoute.providerId}/${candidate.uid}")
                     if (handle != null) {
@@ -934,6 +943,7 @@ class GatewayHttpServer(
                     val fallback = engine.pickAccount(
                         currentRoute.providerId, emptySet(), currentRoute.region, model = resolvedModel,
                         allowCrossRegion = failoverCfg.crossRegionFailover,
+                        preferredUid = affinityUid(currentRoute.providerId, currentRoute.region),
                     )
                     if (fallback != null) {
                         // 允许继续完成剩余重试配额：清空已试列表再来一轮
@@ -1427,6 +1437,11 @@ class GatewayHttpServer(
 
                 if (streaming && aggregated != null) {
                     val sse = OpenAiSseAggregator.completionAsSse(aggregated).byteInputStream(Charsets.UTF_8)
+                    // 会话粘性：完整回复已在手里，直接记到该对话名下
+                    engine.sessionAffinity.bindDelivered(
+                        affinityProbe, currentRoute.providerId, currentRoute.region, account.uid,
+                        assistantMessageOf(aggregated),
+                    )
                     // 非流式包 SSE：上游响应已读入内存，许可与在途打点在这里一起收尾
                     finishActiveRequest()
                     gateHandle.release()
@@ -1463,6 +1478,9 @@ class GatewayHttpServer(
                     // 在途打点的所有权同样交给这条流：首字出站时转 STREAMING，流真正结束时收尾；
                     // 置空 activeRequestId 以免循环级 finally 提前结束它。
                     activeRequestId = null
+                    val boundProviderId = currentRoute.providerId
+                    val boundRegion = currentRoute.region
+                    val boundUid = account.uid
                     return streamResponse(
                         stream, call, currentRoute.providerId, transparentModel, account.uid, account.nickname, startedAt, body, call.status,
                         onFirstChunk = { engine.activeRequests.update(activeId, ActiveRequest.Phase.STREAMING) },
@@ -1475,6 +1493,12 @@ class GatewayHttpServer(
                         finalAccountRegion = finalAccountRegion,
                         resolvedModel = resolvedModel,
                         clientName = clientName,
+                        // 会话粘性：流成功结束后按 chunk 还原 assistant 消息，记到该对话名下
+                        onSuccessReply = { message ->
+                            engine.sessionAffinity.bindDelivered(
+                                affinityProbe, boundProviderId, boundRegion, boundUid, message,
+                            )
+                        },
                     )
                 }
 
@@ -1483,6 +1507,10 @@ class GatewayHttpServer(
                         log("上游返回 2xx（$providerId/${account.nickname}，非流式）")
                         engine.logVerbose("返回原文", aggregated)
                     }
+                    engine.sessionAffinity.bindDelivered(
+                        affinityProbe, currentRoute.providerId, currentRoute.region, account.uid,
+                        assistantMessageOf(aggregated),
+                    )
                     finishActiveRequest()
                     gateHandle.release()
                     return aggregatedResponse(
@@ -1618,6 +1646,8 @@ class GatewayHttpServer(
         resolvedModel: String = "",
         /** 下游客户端标识（UA 解析结果）。 */
         clientName: String = "",
+        /** 流成功结束时回调：按 chunk 还原的 assistant 消息（会话粘性绑定用）。 */
+        onSuccessReply: ((JsonObject) -> Unit)? = null,
     ): NanoHTTPD.Response {
         val id = newCompletionId()
         // 转发结果快照：由 produce 在结束时写入。header 写出失败时 produce 不执行，
@@ -1663,6 +1693,8 @@ class GatewayHttpServer(
             // 上限设为溢出单字段上限：正文远超它时多出的尾部不再保留。
             val collected = CappedStringBuilder(CallLogStore.MAX_SPILL_CHARS)
             val rawLines = CappedStringBuilder(CallLogStore.MAX_SPILL_CHARS)
+            // 按 OpenAI chunk 还原 assistant 的 tool_calls（会话粘性用）：index → 累积器
+            val streamToolCalls = java.util.TreeMap<Int, ToolCallAccumulator>()
             var usage: JsonObject? = null
             var pointsConsumed = 0L
             var status = CallStatus.SUCCESS
@@ -1708,6 +1740,27 @@ class GatewayHttpServer(
                         chunk.usage?.let { usage = it }
                         if (chunk.pointsConsumed > 0) pointsConsumed = chunk.pointsConsumed
                         if (chunk.hasPayload) sawPayload = true
+                        chunk.delta?.let { delta ->
+                            delta.arrayOrNull("tool_calls")?.let { pieces ->
+                                for (pi in 0 until pieces.size()) {
+                                    val piece = pieces.get(pi).asObjectOrNull() ?: continue
+                                    val index = piece.get("index")?.takeIf { it.isJsonPrimitive }
+                                        ?.let { runCatching { it.asInt }.getOrNull() } ?: pi
+                                    val acc = streamToolCalls.getOrPut(index) { ToolCallAccumulator() }
+                                    piece.stringOrNull("id")?.takeIf { it.isNotEmpty() }?.let {
+                                        acc.id.setLength(0)
+                                        acc.id.append(it)
+                                    }
+                                    piece.objOrNull("function")?.let { function ->
+                                        function.stringOrNull("name")?.takeIf { it.isNotEmpty() }?.let {
+                                            acc.name.setLength(0)
+                                            acc.name.append(it)
+                                        }
+                                        function.stringOrNull("arguments")?.let { acc.arguments.append(it) }
+                                    }
+                                }
+                            }
+                        }
                         chunk.error?.let {
                             status = CallStatus.FAILED
                             failure = it
@@ -1773,6 +1826,11 @@ class GatewayHttpServer(
                     // 这个号会一直停在 0、一直被选号跳过。
                     engine.pool.clearExhaustedMark(providerId, uid)
                     engine.refreshCreditsSoon(providerId, uid)
+                    // 会话粘性：流成功结束才记绑定（中途失败/截断的流不算成功交付）
+                    onSuccessReply?.let { callback ->
+                        val message = assistantMessageOfStream(collected.content(), streamToolCalls.values)
+                        runCatching { callback(message) }
+                    }
                 }
                 if (engine.verboseLogging()) {
                     log("流式转发结束（$providerId/$model）：$status，耗时 ${System.currentTimeMillis() - startedAt}ms" +
@@ -2106,6 +2164,7 @@ class GatewayHttpServer(
             hasPayload = hasPayload,
             // 绝大多数 chunk 不带积分字段：字符串预检跳过十几次 JSON 查找
             pointsConsumed = if (payload.contains("points")) pointsConsumedOf(obj, usage) else 0L,
+            delta = delta,
         )
     }
 
@@ -2115,7 +2174,50 @@ class GatewayHttpServer(
         val content: String,
         val hasPayload: Boolean,
         val pointsConsumed: Long,
+        /** 原始 delta（会话粘性还原 tool_calls 用）；纯文本轻量解析路径为 null。 */
+        val delta: JsonObject? = null,
     )
+
+    /** 流式 chunk 里的 tool_call 分片累积器（会话粘性还原 assistant 消息用）。 */
+    private class ToolCallAccumulator {
+        val id = StringBuilder()
+        val name = StringBuilder()
+        val arguments = StringBuilder()
+    }
+
+    /** 非流式 completion JSON 里的 assistant 消息（取不到返回 null）。 */
+    private fun assistantMessageOf(completion: String): JsonObject? = runCatching {
+        JsonParser.parseString(completion).asJsonObject
+            .arrayOrNull("choices")?.firstOrNull()?.asObjectOrNull()
+            ?.objOrNull("message")
+    }.getOrNull()
+
+    /** 按 chunk 还原的 assistant 消息（流式用）：content + tool_calls。 */
+    private fun assistantMessageOfStream(
+        content: String,
+        calls: Collection<ToolCallAccumulator>,
+    ): JsonObject {
+        val message = JsonObject().apply {
+            addProperty("role", "assistant")
+            addProperty("content", content)
+        }
+        val array = JsonArray()
+        for (acc in calls) {
+            if (acc.id.isEmpty()) continue
+            array.add(
+                JsonObject().apply {
+                    addProperty("id", acc.id.toString())
+                    addProperty("type", "function")
+                    add("function", JsonObject().apply {
+                        addProperty("name", acc.name.toString())
+                        addProperty("arguments", acc.arguments.toString())
+                    })
+                },
+            )
+        }
+        if (array.size() > 0) message.add("tool_calls", array)
+        return message
+    }
 
     /**
      * 纯文本帧的轻量解析：不建 JsonObject，直接从 `"content":"..."` 里抠出文本。

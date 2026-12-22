@@ -76,6 +76,24 @@ class AccountPoolTest {
     }
 
     @Test
+    fun `preferredUid 通过过滤条件时优先于优先级与余额`() {
+        val pool = newPool()
+        pool.upsert(account("a"))
+        pool.upsert(account("b"))
+        pool.updateCredits(TRAE, "a", 10)
+        pool.updateCredits(TRAE, "b", 900)
+        pool.setPriority(TRAE, "b", 5)
+        // 没有粘性时按优先级选 b
+        assertEquals("b", pool.pick(TRAE)?.uid)
+        // 会话粘性指向 a → 只要 a 可用就选 a
+        assertEquals("a", pool.pick(TRAE, preferredUid = "a")?.uid)
+        // 被排除 / 余额为 0 时粘性不生效，照常过滤
+        assertEquals("b", pool.pick(TRAE, exclude = setOf("a"), preferredUid = "a")?.uid)
+        pool.updateCredits(TRAE, "a", 0)
+        assertEquals("b", pool.pick(TRAE, skipEmptyCredits = true, preferredUid = "a")?.uid)
+    }
+
+    @Test
     fun `上移下移交换相邻两个账号的优先级`() {
         val pool = newPool()
         pool.upsert(account("a"))

@@ -264,6 +264,8 @@ fun GatewayEngine.pickAccount(
          * 判断永远为 true，「整家没额度」的告警永远触发不了。
          */
         allowEmptyCreditFallback: Boolean = true,
+        /** 会话粘性：这个账号若通过全部过滤条件就优先选它（失效 / 冷却 / 无额度照常跳过）。 */
+        preferredUid: String? = null,
     ): ProviderAccount? {
         // 模型级冷却（按账号）：被冷却的号不要再挑出来，直接换同家的其它号。
         //
@@ -282,12 +284,12 @@ fun GatewayEngine.pickAccount(
         // 那会让国内请求长期跑在国外号上，违背用户选区域的本意。
         val crossRegion = allowCrossRegion && failoverSettings.crossRegionFailover
         if (region == null) {
-            return pool.pick(providerId, excluded, skipEmptyCredits, allowEmptyCreditFallback)
+            return pool.pick(providerId, excluded, skipEmptyCredits, allowEmptyCreditFallback, preferredUid)
         }
         // 供应商没声明区域能力（非区域型供应商，如谷歌/讯飞/商汤）：
         // 它本来就没有区域概念，region 对它无意义，走整池选号即为正确语义。
         val regionAware = registry.get(providerId) as? io.synapse.core.provider.RegionAwareSupport
-            ?: return pool.pick(providerId, excluded, skipEmptyCredits, allowEmptyCreditFallback)
+            ?: return pool.pick(providerId, excluded, skipEmptyCredits, allowEmptyCreditFallback, preferredUid)
 
         // 一次取状态快照（单次加锁），避免对每个账号各加一次读锁
         val statusByUid = pool.statuses(providerId).associateBy { it.uid }
@@ -295,8 +297,8 @@ fun GatewayEngine.pickAccount(
         // [sameRegionOnly] = false 时不看区域（跨区兜底那一轮用）。
         // 区域过滤写在 pickBest 内部，两轮（含「余额全空」的降级轮）都经过它，
         // 所以降级只会在**同一范围内**降级，不会意外扩大范围。
-        fun pickBest(ignoreCreditFilter: Boolean, sameRegionOnly: Boolean): ProviderAccount? =
-            pool.accounts(providerId)
+        fun pickBest(ignoreCreditFilter: Boolean, sameRegionOnly: Boolean): ProviderAccount? {
+            val eligible = pool.accounts(providerId)
                 .asSequence()
                 .filter { account -> account.uid !in excluded }
                 .filter { account -> statusByUid[account.uid]?.usable == true }
@@ -306,9 +308,13 @@ fun GatewayEngine.pickAccount(
                     !(skipEmptyCredits && !ignoreCreditFilter &&
                         st != null && st.creditsKnown && st.credits <= 0L)
                 }
-                // 同区域内优先额度高的；跨区兜底时同样按额度挑，不做区域加权——
-                // 走到这一步说明本区域真的一个能用的号都没有了。
-                .maxByOrNull { account -> statusByUid[account.uid]?.credits ?: 0L }
+                .toList()
+            // 会话粘性：绑定账号通过全部过滤条件就优先用它
+            if (preferredUid != null) eligible.firstOrNull { it.uid == preferredUid }?.let { return it }
+            // 同区域内优先额度高的；跨区兜底时同样按额度挑，不做区域加权——
+            // 走到这一步说明本区域真的一个能用的号都没有了。
+            return eligible.maxByOrNull { account -> statusByUid[account.uid]?.credits ?: 0L }
+        }
 
         // 第 1 轮：本区域 + 跳过空额度
         pickBest(ignoreCreditFilter = false, sameRegionOnly = true)?.let { return it }

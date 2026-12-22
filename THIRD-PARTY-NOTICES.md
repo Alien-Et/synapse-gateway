@@ -190,6 +190,11 @@
     重名或撞上原始 key 时追加 ` (key)` 消歧、仍冲突退回 key、旧 key 兼容
     （`core/.../provider/qoder/QoderModelIdentity.kt`；本项目另加了展示名含 `/` 退回 key
     与大小写不敏感回退）
+  - 会话粘性的历史衔接规则：只在 assistant 消息处查索引、索引键为「完整历史 + 那一轮
+    assistant 回复」、独立会话相同首句不合并、两条对话历史完全一致时标记歧义、4096 条
+    历史索引 / 512 条消息 / 1 MiB / 30 天 TTL（`core/.../gateway/SessionAffinity.kt`；
+    本项目做了简化：无并发租约与 pending/reserve，按 (供应商, 区域) 分别绑定，
+    链式 SHA-256 代替全量重算，另支持显式会话头 / 请求体会话字段）
 
   按 MIT 要求，随附其许可全文：
 

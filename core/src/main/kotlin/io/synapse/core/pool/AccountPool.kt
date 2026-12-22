@@ -402,6 +402,11 @@ class AccountPool(
          * 用它判断「整家是不是真的没额度了」，避免补位轮把 0 额度号捡回来。
          */
         allowEmptyCreditFallback: Boolean = true,
+        /**
+         * 会话粘性：该账号若通过全部过滤条件就优先选它（不再按优先级/余额比）。
+         * 过滤条件（排除 / 停用 / 余额为 0）照常生效，失效账号不会因为绑定被硬选。
+         */
+        preferredUid: String? = null,
     ): ProviderAccount? = lock.read {
         val group = byProvider[providerId] ?: return@read null
 
@@ -416,6 +421,7 @@ class AccountPool(
                 ) {
                     continue
                 }
+                if (preferredUid != null && entry.account.uid == preferredUid) return entry
                 // 先比优先级（用户手动排序，最高优先），同级再比余额：
                 // 用户把某个号拖到最上面，就是希望它先被用，不该被余额更高的号盖掉。
                 val better = best == null || entry.priority > best.priority ||
