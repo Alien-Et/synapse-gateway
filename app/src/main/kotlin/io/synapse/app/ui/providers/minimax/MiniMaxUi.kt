@@ -33,12 +33,21 @@ import io.synapse.core.provider.minimax.MiniMaxProvider
  *
  * ## 额度
  *
- * Coding Plan 是**按模型计的剩余百分比**（上游 `model_remains`），所以余额显示的是
- * 各模型里最紧张的那个百分比，明细在 detail 里逐模型列出。
+ * `AccountStatus.credits` 只有一个数字、没有单位字段，MiniMax 的两种额度形态共用它，
+ * 界面按 `detail` 的前缀区分：
+ *
+ * - **Coding Plan 订阅**（查得到 `model_remains`）：`credits` 是各模型里最紧张的剩余百分比，
+ *   界面显示「剩余 xx%」，明细在 detail 里逐模型列出；
+ * - **积分兜底**（没订阅：两条 `remains` 接口都查不到，改用 `credit/details` 积分明细）：
+ *   `credits` 是积分数量，`detail` 是「积分 4399 / 4400」这种，界面必须显示「剩余 N 积分」。
+ *   **不能统一拼「%」**——否则 4399 积分会被显示成「剩余 4399%」。
  */
 object MiniMaxUi : ProviderUi {
 
     override val id: String = MiniMaxProvider.ID
+
+    /** 积分兜底时 `detail` 的固定前缀，见 [io.synapse.core.provider.minimax.MiniMaxProvider.creditInfo]。 */
+    private const val POINTS_DETAIL_PREFIX = "积分"
 
     override fun description() = "Coding Plan 订阅额度 / MiniMax-M3 系列 / 每日签到"
 
@@ -74,12 +83,19 @@ object MiniMaxUi : ProviderUi {
 
     @Composable
     override fun AccountExtra(status: AccountStatus, actions: ProviderUiActions) {
+        // 积分兜底时 detail 是「积分 4399 / 4400」（MiniMaxProvider.creditInfo 拼的固定前缀），
+        // 订阅时是「模型名 剩余 xx%」——据此区分 credits 的数字是积分数量还是剩余百分比。
+        val pointsCredit = status.detail.startsWith(POINTS_DETAIL_PREFIX)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionCard {
                 SectionLabel("额度")
                 if (status.creditsKnown) {
                     Text(
-                        text = "剩余 ${status.credits}%",
+                        text = if (pointsCredit) {
+                            "剩余 ${status.credits} 积分"
+                        } else {
+                            "剩余 ${status.credits}%"
+                        },
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = if (status.credits <= 0) {
@@ -103,7 +119,11 @@ object MiniMaxUi : ProviderUi {
                     )
                 }
                 Text(
-                    text = "余额取各模型里最紧张的那个百分比；每个模型的剩余明细见上面一行。",
+                    text = if (pointsCredit) {
+                        "当前账号没有 Coding Plan 订阅，余额取自账号积分。"
+                    } else {
+                        "余额取各模型里最紧张的那个百分比；每个模型的剩余明细见上面一行。"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
