@@ -200,6 +200,11 @@
     相邻句兜底）、`thinking.budget_tokens` 同步收紧与目标 ≤ 1024 放弃重试
     （`core/.../gateway/ContextLimitRetry.kt`；口径同时对齐 magpie `maxoutput.go`；
     本项目简化：不做跨请求上限记忆）
+  - 账号路由策略：三种模式（`rotate` 轮流 / `usage` 按剩余百分比 / `pace` 按到期压力
+    「剩余比例 ÷ 距到期小时」）、快照 120 秒新鲜期 / 同账号 60 秒最小尝试间隔 / 有界刷新、
+    0.5 个百分点同桶打散、覆盖不全时统一回退（`core/.../gateway/AccountRoutingPolicy.kt`；
+    本项目简化：无近期 Token 调度与在途租约，并列按优先级 / 余额打散，不做短窗口速率上限，
+    额度包只按现有 `QuotaPack` 字段计算）
 
   按 MIT 要求，随附其许可全文：
 

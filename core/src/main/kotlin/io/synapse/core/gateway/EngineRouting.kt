@@ -226,6 +226,40 @@ fun GatewayEngine.routeByLabel(rawLabel: String, model: String): Route? =
      * - `workbuddy-cn` / `workbuddy-global`。
      * 非区域型前缀（如 `trae`、`google`）返回 null。
      */
+/**
+ * 触发账号路由快照的后台刷新（只在供应商选了 usage / pace 时调用）。
+ *
+ * 同账号：快照 120 秒内新鲜就不刷；两次尝试至少间隔 60 秒；正在刷不重复排。
+ * 队列最多 16 条，满了就等下一次请求再排；整个过程不阻塞当前请求。
+ */
+internal fun GatewayEngine.scheduleRoutingHints(providerId: String, region: String?) {
+        val provider = registry.get(providerId) ?: return
+        if (routingHintExecutor.queue.remainingCapacity() <= 0) return
+        val regionAware = if (region != null) provider as? io.synapse.core.provider.RegionAwareSupport else null
+        val statusByUid = pool.statuses(providerId).associateBy { it.uid }
+        val now = nowMillis()
+        for (account in pool.accounts(providerId)) {
+            if (statusByUid[account.uid]?.usable != true) continue
+            if (regionAware != null && regionAware.regionOf(account) != region) continue
+            if (!accountRouting.beginAttempt(providerId, account.uid, now)) continue
+            val uid = account.uid
+            try {
+                routingHintExecutor.execute {
+                    try {
+                        val packs = creditPacks(providerId, uid)
+                        accountRouting.observe(providerId, uid, packs)
+                    } catch (_: Exception) {
+                        // 读取失败：不写快照，等下一个 60 秒窗口再试
+                    } finally {
+                        accountRouting.finishAttempt(providerId, uid)
+                    }
+                }
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                accountRouting.finishAttempt(providerId, uid)
+            }
+        }
+    }
+
     /**
      * 在指定供应商中选号；[region] 非空时只选属于该区域且处于可用状态的账号中余额最高者。
      *
@@ -275,6 +309,24 @@ fun GatewayEngine.pickAccount(
         val cooling = if (model.isNullOrEmpty()) emptySet() else modelCooldown.coolingAccounts(providerId, model)
         val excluded = if (cooling.isEmpty()) exclude else exclude + cooling
 
+        // 账号路由策略（轮流 / 用量均衡 / 到期优先）：只有非 rotate 时才需要额外排序与后台快照刷新；
+        // rotate 保持原样（优先级 → 余额），不会产生任何额外上游请求。
+        val routingMode = AccountRoutingPolicy.mode(providerSettings(providerId))
+        val routingNow = nowMillis()
+        val routingOrder: ((List<AccountStatus>) -> List<String>)? = if (routingMode == AccountRoutingPolicy.ROTATE) {
+            null
+        } else {
+            { statuses ->
+                AccountRoutingPolicy.rank(
+                    routingMode,
+                    statuses,
+                    { uid -> accountRouting.fresh(providerId, uid, routingNow) },
+                    routingNow,
+                )
+            }
+        }
+        if (routingMode != AccountRoutingPolicy.ROTATE) scheduleRoutingHints(providerId, region)
+
         // ★ 区域约束：
         // 「腾讯国内/x」和「腾讯国外/x」共用同一个 providerId（codebuddy），字节同理。
         // 默认**区域是硬约束**，绝不跨区——否则国内号没额度时会静默跑到国外站点。
@@ -284,12 +336,16 @@ fun GatewayEngine.pickAccount(
         // 那会让国内请求长期跑在国外号上，违背用户选区域的本意。
         val crossRegion = allowCrossRegion && failoverSettings.crossRegionFailover
         if (region == null) {
-            return pool.pick(providerId, excluded, skipEmptyCredits, allowEmptyCreditFallback, preferredUid)
+            return pool.pick(
+                providerId, excluded, skipEmptyCredits, allowEmptyCreditFallback, preferredUid, routingOrder,
+            )
         }
         // 供应商没声明区域能力（非区域型供应商，如谷歌/讯飞/商汤）：
         // 它本来就没有区域概念，region 对它无意义，走整池选号即为正确语义。
         val regionAware = registry.get(providerId) as? io.synapse.core.provider.RegionAwareSupport
-            ?: return pool.pick(providerId, excluded, skipEmptyCredits, allowEmptyCreditFallback, preferredUid)
+            ?: return pool.pick(
+                providerId, excluded, skipEmptyCredits, allowEmptyCreditFallback, preferredUid, routingOrder,
+            )
 
         // 一次取状态快照（单次加锁），避免对每个账号各加一次读锁
         val statusByUid = pool.statuses(providerId).associateBy { it.uid }
@@ -311,6 +367,12 @@ fun GatewayEngine.pickAccount(
                 .toList()
             // 会话粘性：绑定账号通过全部过滤条件就优先用它
             if (preferredUid != null) eligible.firstOrNull { it.uid == preferredUid }?.let { return it }
+            // 非 rotate 模式：按路由策略给出的 uid 顺序取第一个
+            if (routingOrder != null) {
+                val orderedUids = routingOrder(eligible.mapNotNull { statusByUid[it.uid] })
+                val byUid = eligible.associateBy { it.uid }
+                return orderedUids.firstNotNullOfOrNull { byUid[it] }
+            }
             // 同区域内优先额度高的；跨区兜底时同样按额度挑，不做区域加权——
             // 走到这一步说明本区域真的一个能用的号都没有了。
             return eligible.maxByOrNull { account -> statusByUid[account.uid]?.credits ?: 0L }

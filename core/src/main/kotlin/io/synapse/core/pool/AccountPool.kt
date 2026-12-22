@@ -379,7 +379,8 @@ class AccountPool(
     // ---------------------------------------------------------------- 选号
 
     /**
-     * 取该 provider 可用账号中优先级最高者，同级取余额最高者。
+     * 取该 provider 可用账号中优先级最高者，同级取余额最高者；
+     * 传入 [order] 时改按路由策略给出的 uid 顺序取第一个（[preferredUid] 仍最优先）。
      *
      * [exclude] 用于同一请求内的换号重试。
      *
@@ -407,11 +408,16 @@ class AccountPool(
          * 过滤条件（排除 / 停用 / 余额为 0）照常生效，失效账号不会因为绑定被硬选。
          */
         preferredUid: String? = null,
+        /**
+         * 账号路由策略排序（usage / pace）：传入本轮通过过滤的候选状态，返回 uid 的优先顺序。
+         * 为 null 时走默认规则（优先级 → 余额）。见 gateway 包的 AccountRoutingPolicy。
+         */
+        order: ((List<AccountStatus>) -> List<String>)? = null,
     ): ProviderAccount? = lock.read {
         val group = byProvider[providerId] ?: return@read null
 
         fun pickBest(ignoreCreditFilter: Boolean): Entry? {
-            var best: Entry? = null
+            val eligible = ArrayList<Entry>()
             for (entry in group) {
                 if (entry.account.uid in exclude) continue
                 if (!entry.healthy()) continue
@@ -421,14 +427,28 @@ class AccountPool(
                 ) {
                     continue
                 }
-                if (preferredUid != null && entry.account.uid == preferredUid) return entry
+                eligible.add(entry)
+            }
+            if (eligible.isEmpty()) return null
+            if (preferredUid != null) {
+                eligible.firstOrNull { it.account.uid == preferredUid }?.let { return it }
+            }
+            if (order == null) {
                 // 先比优先级（用户手动排序，最高优先），同级再比余额：
                 // 用户把某个号拖到最上面，就是希望它先被用，不该被余额更高的号盖掉。
-                val better = best == null || entry.priority > best.priority ||
-                    (entry.priority == best.priority && entry.credits > best.credits)
-                if (better) best = entry
+                var best = eligible[0]
+                for (i in 1 until eligible.size) {
+                    val entry = eligible[i]
+                    val better = entry.priority > best.priority ||
+                        (entry.priority == best.priority && entry.credits > best.credits)
+                    if (better) best = entry
+                }
+                return best
             }
-            return best
+            val ordered = order(eligible.map { statusOf(it) })
+            val rank = HashMap<String, Int>(ordered.size)
+            ordered.forEachIndexed { index, uid -> rank[uid] = index }
+            return eligible.minByOrNull { rank[it.account.uid] ?: Int.MAX_VALUE }
         }
 
         val filtered = pickBest(ignoreCreditFilter = false)

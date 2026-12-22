@@ -240,6 +240,17 @@ class GatewayEngine(
     /** 会话粘性：同一对话优先沿用上次成功的账号。仅内存，重启清空。 */
     internal val sessionAffinity = SessionAffinity(nowMillis)
 
+    /** 账号路由策略（轮流 / 用量均衡 / 到期优先）的额度快照缓存与刷新节流。仅内存。 */
+    internal val accountRouting = AccountRoutingPolicy(nowMillis)
+
+    /** 账号路由快照刷新线程：单线程 + 有界队列（16 条），只在选择 usage / pace 时才会用到。 */
+    internal val routingHintExecutor = ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.MILLISECONDS,
+        java.util.concurrent.ArrayBlockingQueue(AccountRoutingPolicy.MAX_QUEUED),
+        { runnable -> Thread(runnable, "routing-hints").apply { isDaemon = true } },
+        ThreadPoolExecutor.DiscardPolicy(),
+    )
+
     /**
      * 模型禁用表：**跨账号**禁用某个模型 N 小时。
      *

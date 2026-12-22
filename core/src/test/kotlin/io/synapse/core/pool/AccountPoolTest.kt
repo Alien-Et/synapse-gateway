@@ -94,6 +94,22 @@ class AccountPoolTest {
     }
 
     @Test
+    fun `自定义路由顺序优先于优先级与余额，preferredUid 仍最优先`() {
+        val pool = newPool()
+        pool.upsert(account("a"))
+        pool.upsert(account("b"))
+        pool.updateCredits(TRAE, "a", 1000)
+        pool.updateCredits(TRAE, "b", 1)
+        pool.setPriority(TRAE, "a", 5)
+        // 默认：优先级 → 余额选 a
+        assertEquals("a", pool.pick(TRAE)?.uid)
+        // 路由策略给出的顺序：先 b
+        assertEquals("b", pool.pick(TRAE, order = { listOf("b", "a") })?.uid)
+        // 会话粘性仍优先于路由顺序
+        assertEquals("a", pool.pick(TRAE, preferredUid = "a", order = { listOf("b", "a") })?.uid)
+    }
+
+    @Test
     fun `上移下移交换相邻两个账号的优先级`() {
         val pool = newPool()
         pool.upsert(account("a"))

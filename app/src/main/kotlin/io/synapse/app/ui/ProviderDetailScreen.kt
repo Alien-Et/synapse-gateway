@@ -24,6 +24,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.synapse.app.ui.providers.ProviderUiActions
 import io.synapse.app.ui.providers.ProviderUiRegistry
+import io.synapse.core.gateway.AccountRoutingPolicy
+import io.synapse.core.gateway.ProviderSettings
 /**
  * 供应商详情：登录入口 + 账号列表 + 专属设置。
  *
@@ -134,9 +136,74 @@ fun ProviderDetailScreen(
             }
         }
 
+        AccountRoutingSection(
+            settings = viewModel.providerSettings(providerId),
+            onUpdate = { updated -> viewModel.updateProviderSettings(providerId, updated) },
+        )
+
         ui.SettingsSection(viewModel.providerSettings(providerId)) { updated ->
             viewModel.updateProviderSettings(providerId, updated)
         }
+    }
+}
+
+/**
+ * 账号路由：轮流（默认）/ 用量均衡 / 到期优先。
+ *
+ * 写进 `provider.options["accountRouting"]`；只影响新对话第一次选号，
+ * 会话粘性 / 冷却 / 停用 / 空额度跳过 / 失败换号都不变。
+ */
+@Composable
+private fun AccountRoutingSection(settings: ProviderSettings, onUpdate: (ProviderSettings) -> Unit) {
+    // 本地镜像：点击先反转本地状态立即刷新，再异步落库（与豆包 / 秒悟同一做法）
+    var current by remember(settings.options) { mutableStateOf(AccountRoutingPolicy.mode(settings)) }
+
+    fun apply(mode: String) {
+        if (current == mode) return
+        current = mode
+        onUpdate(settings.copy(options = settings.options + (AccountRoutingPolicy.OPTION_KEY to mode)))
+    }
+
+    val (description, footnote) = when (current) {
+        AccountRoutingPolicy.USAGE ->
+            "用量均衡：优先用剩余额度比例最高的账号（按额度包剩余百分比计算，不同套餐也能公平比较）；" +
+                "读不到比例时退回按余额比较。" to
+                "额度包数据最多每 2 分钟刷新一次，读取期间先按余额/优先级选号，不会卡住请求。"
+        AccountRoutingPolicy.PACE ->
+            "到期优先：优先用快过期的额度（剩余比例 ÷ 距到期小时数，最紧急的先消耗）；" +
+                "没有到期时间的数据时按用量均衡的方式比较。" to
+                "只有带重置/到期时间的额度包参与（如谷歌、ChatGPT、Trae）；其它供应商自动回退到用量均衡。"
+        else ->
+            "轮流（默认）：按账号优先级、余额从高到低依次使用；和现在的选号方式完全一样。" to
+                "不额外读取额度包，不会增加任何上游请求。"
+    }
+
+    SectionCard {
+        SectionLabel("账号路由")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ChoiceChip(
+                text = "轮流",
+                selected = current == AccountRoutingPolicy.ROTATE,
+            ) { apply(AccountRoutingPolicy.ROTATE) }
+            ChoiceChip(
+                text = "用量均衡",
+                selected = current == AccountRoutingPolicy.USAGE,
+            ) { apply(AccountRoutingPolicy.USAGE) }
+            ChoiceChip(
+                text = "到期优先",
+                selected = current == AccountRoutingPolicy.PACE,
+            ) { apply(AccountRoutingPolicy.PACE) }
+        }
+        Text(
+            text = description,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = footnote,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+        )
     }
 }
 
