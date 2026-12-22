@@ -599,6 +599,12 @@ class GatewayHttpServer(
         // 最后一次上游响应的 HTTP 状态：成功/上游失败填 call.status，网络层失败填 0，
         // 供最终 503 的调用记录如实展示（原先 recordCall 硬编码 200，失败永远显示 200）。
         var lastHttpStatus = 0
+        // 上下文窗口 / 输出上限超限的自动收紧重试：每个请求只做一次（同账号重放，不算换号）
+        var contextCapRetried = false
+        // 收紧重试时要沿用的账号 uid（只影响紧接着的那次选号，选中后清空）
+        var replayUid: String? = null
+        // 收紧重试的那一轮不要睡退避（不是上游故障，只是参数修正）
+        var skipBackoffOnce = false
         // 是否真正向某个上游发起过请求（用于决定 503 要不要记一条调用记录）
         var attemptedUpstream = false
         // 是否有账号因为在途已满被拒：它既不是「没有账号」也不是上游限流，
@@ -896,7 +902,8 @@ class GatewayHttpServer(
             val prepared = withModel(body, resolvedModel)
             val secSettings = engine.securitySettings()
             // 反审核脱敏：仅改写 system 消息内的敏感词（注入零宽空格），完全不触碰 user 输入
-            val sanitized = engine.sanitizer.sanitizeOpenAiBody(prepared, resolvedModel, secSettings.sanitizeEnabled)
+            // 可变：上下文/输出上限超限时会被 ContextLimitRetry 收紧后重放
+            var attemptBody = engine.sanitizer.sanitizeOpenAiBody(prepared, resolvedModel, secSettings.sanitizeEnabled)
 
             while (attempt < maxAttempts) {
                 attempt++
@@ -913,7 +920,7 @@ class GatewayHttpServer(
                     val candidate = engine.pickAccount(
                         currentRoute.providerId, tried, currentRoute.region, skipEmptyCredits = true,
                         model = resolvedModel, allowCrossRegion = failoverCfg.crossRegionFailover,
-                        preferredUid = affinityUid(currentRoute.providerId, currentRoute.region),
+                        preferredUid = replayUid ?: affinityUid(currentRoute.providerId, currentRoute.region),
                     ) ?: break
                     val handle = engine.concurrencyGate.tryAcquireNow("${currentRoute.providerId}/${candidate.uid}")
                     if (handle != null) {
@@ -997,6 +1004,7 @@ class GatewayHttpServer(
                     break
                 }
                 tried += picked.uid
+                replayUid = null
                 lastAccountUid = picked.uid
                 lastAccountNickname = engine.pool.displayNameOf(picked.providerId, picked.uid)
                 attemptedAccountNames += engine.pool.displayNameOf(picked.providerId, picked.uid)
@@ -1015,17 +1023,18 @@ class GatewayHttpServer(
                 pendingGate = gateHandle
 
                 // 单供应商内重试退避：非首次尝试时计算指数退避 + Jitter 抖动休眠，避免冲击上游
-                if (attempt > 1 && failoverCfg.enabled) {
+                if (attempt > 1 && failoverCfg.enabled && !skipBackoffOnce) {
                     val backoff = failoverCfg.retry.computeBackoffMillis(attempt)
                     if (backoff > 0) {
                         if (engine.verboseLogging()) log("供应商 [$providerId] 执行第 $attempt 次尝试，指数退避休眠 ${backoff}ms...")
                         try { Thread.sleep(backoff) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
                     }
                 }
+                skipBackoffOnce = false
 
                 if (engine.verboseLogging()) {
                     log("第 $attempt 次选号（$providerId）：${engine.pool.displayNameOf(picked.providerId, picked.uid)}，发送模型 $resolvedModel")
-                    engine.logVerbose("转发内容", sanitized)
+                    engine.logVerbose("转发内容", attemptBody)
                 }
 
                 var account = picked
@@ -1077,7 +1086,7 @@ class GatewayHttpServer(
                 val attemptStart = System.currentTimeMillis()
                 attemptedUpstream = true
                 val call: ChatCall = try {
-                    provider.openChat(account, sanitized)
+                    provider.openChat(account, attemptBody)
                 } catch (e: Exception) {
                     val elapsed = System.currentTimeMillis() - attemptStart
                     providerLastError = e.message ?: "上游连接失败"
@@ -1249,6 +1258,27 @@ class GatewayHttpServer(
                     ).decide()
 
                     if (error.kind == ErrorKind.CLIENT || decision == io.synapse.core.failover.FailoverDecision.ABORT_IMMEDIATELY) {
+                        // 上下文窗口 / 输出上限超限：自动收紧 max_tokens 后同账号重放一次。
+                        // 这属于「请求参数需要适配」，不是账号/供应商故障：不换号、不计失败、
+                        // 不占重试预算（attempt 回退一位）。每个请求只重放一次。
+                        if (!contextCapRetried) {
+                            val adjusted = ContextLimitRetry.planChatCap(attemptBody, call.status, call.errorBody)
+                            if (adjusted != null) {
+                                contextCapRetried = true
+                                attemptBody = adjusted
+                                tried.remove(account.uid)
+                                replayUid = account.uid
+                                skipBackoffOnce = true
+                                attempt = (attempt - 1).coerceAtLeast(0)
+                                log(
+                                    "上游报上下文/输出上限超限（${currentRoute.providerId}/$resolvedModel），" +
+                                        "已下调 max_tokens 后同账号重试一次：${error.message}",
+                                )
+                                finishActiveRequest()
+                                gateHandle.release()
+                                continue
+                            }
+                        }
                         // 400/模型名错/内容审核：是客户端问题，健康供应商不应被计入失败计数，
                         // 否则连续几个坏请求就会把正常供应商误判进熔断隔离。
                         lastHttpStatus = call.status

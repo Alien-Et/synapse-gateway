@@ -195,6 +195,11 @@
     历史索引 / 512 条消息 / 1 MiB / 30 天 TTL（`core/.../gateway/SessionAffinity.kt`；
     本项目做了简化：无并发租约与 pending/reserve，按 (供应商, 区域) 分别绑定，
     链式 SHA-256 代替全量重算，另支持显式会话头 / 请求体会话字段）
+  - 上下文 / 输出上限超限的自动收紧规则：`maximum context length is N tokens...`
+    等文案解析剩余输出空间、`max_tokens` 上限语境识别（参数名 80 字符邻域 / 下界排除 /
+    相邻句兜底）、`thinking.budget_tokens` 同步收紧与目标 ≤ 1024 放弃重试
+    （`core/.../gateway/ContextLimitRetry.kt`；口径同时对齐 magpie `maxoutput.go`；
+    本项目简化：不做跨请求上限记忆）
 
   按 MIT 要求，随附其许可全文：
 
