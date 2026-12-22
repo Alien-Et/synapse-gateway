@@ -125,6 +125,21 @@ interface ProviderUi {
     /** 列表卡片上的说明文案。 */
     fun description(): String
 
+    /**
+     * 列表页的供应商图标资源（`R.drawable.ic_provider_*`）。
+     *
+     * null 表示没有专属图标（如自定义供应商），列表页回退到 [Icon] 画的 Material 图标。
+     */
+    val iconRes: Int? get() = null
+
+    /**
+     * 图标是否为单色图形（如 OpenAI 结形 / Cline 机器人）。
+     *
+     * 渐变 / 无底框的深色主题下需要把单色图标染成前景色（反白），
+     * 白色圆角底框下保持原色即可。
+     */
+    val iconMonochrome: Boolean get() = false
+
     @Composable
     fun Icon(modifier: Modifier)
 

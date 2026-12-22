@@ -1,5 +1,6 @@
 package io.synapse.app.ui.providers.trae
 
+import io.synapse.app.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +49,8 @@ import io.synapse.core.provider.trae.TraeRegion
 object TraeUi : ProviderUi {
 
     override val id: String = "trae"
+
+    override val iconRes: Int = R.drawable.ic_provider_trae
 
     // 国内 / 国际是两套独立账号：账号列表由本组件按滑块区域过滤后自行渲染
     override val managesOwnAccounts: Boolean get() = true

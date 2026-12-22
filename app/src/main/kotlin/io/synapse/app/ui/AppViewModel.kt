@@ -21,6 +21,7 @@ import io.synapse.app.data.ApkInstaller
 import io.synapse.app.data.KeepAlive
 import io.synapse.app.data.KeepAliveStatus
 import io.synapse.app.gatewayEngine
+import io.synapse.app.ui.theme.ProviderIconStyle
 import io.synapse.app.ui.theme.ThemeMode
 import io.synapse.app.ui.theme.defaultAppColors
 import io.synapse.app.ui.theme.formatHex
@@ -194,12 +195,21 @@ class AppearanceStore(private val store: KeyValueStore) {
         store.write(KEY_GOLD_END, hex)
     }
 
+    /** 供应商列表图标底框样式；默认白色圆角底框。 */
+    fun providerIconStyle(): ProviderIconStyle =
+        ProviderIconStyle.fromKey(store.read(KEY_ICON_STYLE))
+
+    fun setProviderIconStyle(style: ProviderIconStyle) {
+        store.write(KEY_ICON_STYLE, style.key)
+    }
+
     /** 清空全部自定义外观，恢复默认。 */
     fun reset() {
         store.delete(KEY_MODE)
         store.delete(KEY_BG)
         store.delete(KEY_GOLD_START)
         store.delete(KEY_GOLD_END)
+        store.delete(KEY_ICON_STYLE)
     }
 
     companion object {
@@ -211,6 +221,7 @@ class AppearanceStore(private val store: KeyValueStore) {
         private const val KEY_BG = "settings/appearance.backgroundHex"
         private const val KEY_GOLD_START = "settings/appearance.goldStartHex"
         private const val KEY_GOLD_END = "settings/appearance.goldEndHex"
+        private const val KEY_ICON_STYLE = "settings/appearance.providerIconStyle"
     }
 }
 
@@ -390,6 +401,8 @@ data class AppUiState(
     val goldStart: Color = defaultAppColors.goldStart,
     /** 金色渐变结束色（也是金色文字色）。 */
     val goldEnd: Color = defaultAppColors.goldEnd,
+    /** 供应商列表图标的底框样式（外观主题页可切换）。 */
+    val providerIconStyle: ProviderIconStyle = ProviderIconStyle.White,
     val keepAlive: KeepAliveStatus? = null,
     /** 存储占用明细（含各类记录与设置）。 */
     val storage: StorageReport? = null,
@@ -478,6 +491,7 @@ class AppViewModel(
             backgroundOverride = appearance.backgroundHex()?.let { parseHexColor(it) },
             goldStart = parseHexColor(appearance.goldStartHex()) ?: defaultAppColors.goldStart,
             goldEnd = parseHexColor(appearance.goldEndHex()) ?: defaultAppColors.goldEnd,
+            providerIconStyle = appearance.providerIconStyle(),
             hideBlockedModels = engine.store().read(KEY_HIDE_BLOCKED_MODELS) == "1",
         ),
     )
@@ -1319,7 +1333,16 @@ class AppViewModel(
         }
     }
 
-    /** 恢复默认外观（明暗模式、页面底色、金色渐变）。 */
+    /** 切换供应商列表图标底框样式（立即生效并落盘）。 */
+    fun setProviderIconStyle(style: ProviderIconStyle) {
+        _state.value = _state.value.copy(providerIconStyle = style)
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { appearance.setProviderIconStyle(style) }
+            engine.noteForUser("外观：供应商图标底框 → ${style.label}")
+        }
+    }
+
+    /** 恢复默认外观（明暗模式、页面底色、金色渐变、图标底框）。 */
     fun resetAppearance() {
         persistAppearanceJob?.cancel()
         _state.value = _state.value.copy(
@@ -1327,10 +1350,11 @@ class AppViewModel(
             backgroundOverride = null,
             goldStart = defaultAppColors.goldStart,
             goldEnd = defaultAppColors.goldEnd,
+            providerIconStyle = ProviderIconStyle.White,
         )
         viewModelScope.launch {
             withContext(Dispatchers.IO) { appearance.reset() }
-            engine.noteForUser("外观：恢复默认（明暗模式 / 页面底色 / 金色渐变）")
+            engine.noteForUser("外观：恢复默认（明暗模式 / 页面底色 / 金色渐变 / 图标底框）")
             _state.value = _state.value.copy(notice = "外观主题已恢复默认")
         }
     }

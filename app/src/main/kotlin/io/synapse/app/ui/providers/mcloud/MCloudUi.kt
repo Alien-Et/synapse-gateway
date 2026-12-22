@@ -1,5 +1,6 @@
 package io.synapse.app.ui.providers.mcloud
 
+import io.synapse.app.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -66,6 +67,8 @@ import kotlinx.coroutines.delay
 object MCloudUi : ProviderUi {
 
     override val id: String = MCloudProvider.ID
+
+    override val iconRes: Int = R.drawable.ic_provider_mcloud
 
     /** 验证码重发间隔（秒）。 */
     private const val RESEND_SECONDS = 60

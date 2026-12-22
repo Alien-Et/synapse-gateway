@@ -1,5 +1,6 @@
 package io.synapse.app.ui.providers.minimax
 
+import io.synapse.app.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -45,6 +46,8 @@ import io.synapse.core.provider.minimax.MiniMaxProvider
 object MiniMaxUi : ProviderUi {
 
     override val id: String = MiniMaxProvider.ID
+
+    override val iconRes: Int = R.drawable.ic_provider_minimax
 
     /** 积分兜底时 `detail` 的固定前缀，见 [io.synapse.core.provider.minimax.MiniMaxProvider.creditInfo]。 */
     private const val POINTS_DETAIL_PREFIX = "积分"

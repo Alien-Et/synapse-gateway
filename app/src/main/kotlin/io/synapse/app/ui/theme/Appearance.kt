@@ -9,6 +9,28 @@ import java.util.Locale
 enum class ThemeMode { Light, Dark, System }
 
 /**
+ * 供应商列表图标的底框样式（外观主题页里可选，默认白色圆角底框）。
+ *
+ * - [White]：白色圆角方块托底，彩色图标原色显示，深/浅色主题都清楚；
+ * - [Gradient]：原来的主题渐变底框（primaryContainer → secondaryContainer）；
+ * - [None]：无底框，图标直接放在列表里。
+ *
+ * 渐变 / 无底框时，单色图标（ChatGPT / Cline）由列表页按主题染成前景色（深色主题反白），
+ * 否则黑色图标会和暗底糊在一起；白色底框下保持原色。
+ */
+enum class ProviderIconStyle(val key: String, val label: String) {
+    White("white", "白色圆角底框"),
+    Gradient("gradient", "渐变底框"),
+    None("none", "无底框"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): ProviderIconStyle =
+            entries.firstOrNull { it.key == key } ?: White
+    }
+}
+
+/**
  * 用户可自定义的外观色。
  *
  * 只包含金色渐变的两端：其余语义色（绿/红/灰等）不随用户改变，

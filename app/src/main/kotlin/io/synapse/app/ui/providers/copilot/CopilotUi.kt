@@ -1,5 +1,6 @@
 package io.synapse.app.ui.providers.copilot
 
+import io.synapse.app.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,6 +36,8 @@ import io.synapse.core.provider.copilot.CopilotProvider
 object CopilotUi : ProviderUi {
 
     override val id: String = CopilotProvider.ID
+
+    override val iconRes: Int = R.drawable.ic_provider_copilot
 
     override fun description() = "GitHub 官方设备流登录 / GPT・Claude・Gemini 多模型"
 

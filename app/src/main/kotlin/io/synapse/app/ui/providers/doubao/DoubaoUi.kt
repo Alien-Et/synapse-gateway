@@ -2,6 +2,7 @@
 
 package io.synapse.app.ui.providers.doubao
 
+import io.synapse.app.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -62,6 +63,8 @@ import io.synapse.core.provider.doubao.DoubaoProvider
 object DoubaoUi : ProviderUi {
 
     override val id: String = DoubaoProvider.ID
+
+    override val iconRes: Int = R.drawable.ic_provider_doubao
 
     override fun description() = "手机号短信登录 / 生文（专家・极速）/ 生图 / 生视频"
 

@@ -1,5 +1,6 @@
 package io.synapse.app.ui.providers.zcode
 
+import io.synapse.app.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -54,6 +55,8 @@ import io.synapse.core.provider.zcode.ZCodeProvider
 object ZCodeUi : ProviderUi {
 
     override val id: String = ZCodeProvider.ID
+
+    override val iconRes: Int = R.drawable.ic_provider_zcode
 
     override fun description(): String =
         "GLM Coding Plan / 设备流登录（Z.ai 国际・国内・BigModel）/ Anthropic Messages"

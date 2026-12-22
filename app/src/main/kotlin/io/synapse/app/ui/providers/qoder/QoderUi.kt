@@ -1,5 +1,6 @@
 package io.synapse.app.ui.providers.qoder
 
+import io.synapse.app.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -55,6 +56,8 @@ import io.synapse.core.provider.qoder.QoderProvider
 object QoderUi : ProviderUi {
 
     override val id: String = QoderProvider.ID
+
+    override val iconRes: Int = R.drawable.ic_provider_qoder
 
     override fun description(): String =
         "Qoder（国内站）/ 设备流登录 / agent 对话 / COSY 签名 / 奖励活动领取"

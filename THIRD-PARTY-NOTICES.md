@@ -213,6 +213,10 @@
     偏离即放开、`content_filter` 时摘掉 `delta.content` 并保留 finish/usage、无 finish 结束时
     原样吐出、缓冲上限 2048 事件 / 8 MiB、移除空 `tool_calls` 数组
     （`core/.../provider/codebuddy/CodeBuddyFilterRefusalStream.kt`）
+  - 供应商图标素材：豆包工作（`doubao-work.png`，其 THIRD_PARTY_NOTICES 标注来自官网
+    https://www.doubao.com/work）、Loomy（`loomy.png`）、秒悟（`meoo.png`）、ZCode（`zcode.png`）、
+    小浣熊（`raccoon.svg`），取自其 `app/src/main/assets/provider-icons/`，转成 192px PNG
+    放 `app/src/main/res/drawable-xxxhdpi/ic_provider_*.png`
 
   按 MIT 要求，随附其许可全文：
 
@@ -241,6 +245,49 @@
   SOFTWARE.
   ```
 
+### 11. lobe-icons
+
+- 地址：https://github.com/lobehub/lobe-icons
+- 作者：LobeHub 及贡献者
+- 许可证：MIT
+- 使用内容：供应商图标（`packages/static-svg/icons/*.svg` 转成 192px PNG，放
+  `app/src/main/res/drawable-xxxhdpi/ic_provider_*.png`）：
+  - `antigravity-color.svg` → `ic_provider_antigravity.png`
+  - `openai.svg` → `ic_provider_chatgpt.png`
+  - `cline.svg` → `ic_provider_cline.png`
+  - `codebuddy-color.svg` → `ic_provider_codebuddy.png`
+  - `copilot-color.svg` → `ic_provider_copilot.png`
+  - `doubao-color.svg` → `ic_provider_doubao.png`
+  - `minimax-color.svg` → `ic_provider_minimax.png`
+  - `qoder-color.svg` → `ic_provider_qoder.png`
+  - `trae-color.svg` → `ic_provider_trae.png`
+
+  按 MIT 要求，随附其许可全文：
+
+  ```
+  MIT License
+
+  Copyright (c) 2023 LobeHub
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+  ```
+
 ## 二、官方文档与官方客户端（非代码借鉴）
 
 | 来源 | 用途 | 位置 |
@@ -249,6 +296,8 @@
 | forum.trae.cn 帖子（173840 / 175814 / 178015 / 178262） | 社区实测倍率与模型上新公告 | 同上（每条倍率 note 均标注帖子号） |
 | 商汤小浣熊桌面客户端（`.deb` 解包） | 积分余额/流水/桌面端登录奖励的端点与响应结构 | `core/.../provider/raccoon/RaccoonProvider.kt` |
 | 讯飞 Loomy 桌面客户端 0.9.38（Electron 包） | 请求头、签名算法、模型目录结构 | `core/.../provider/loomy/` |
+| 中国移动云盘官方客户端（图标资源） | 灵犀（mcloud）的供应商图标（`ic_provider_mcloud.png`） | `app/src/main/res/drawable-xxxhdpi/` |
 
 官方文档与官方客户端产物只用于确认字段语义，不随本项目分发任何专有二进制资产
-（字体、音频、客户端安装包等均不包含在本仓库中）。
+（字体、音频、客户端安装包等均不包含在本仓库中）。图标仅作为对应供应商的标识用于列表展示，
+版权归各品牌所有。

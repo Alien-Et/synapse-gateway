@@ -1,5 +1,6 @@
 package io.synapse.app.ui.providers.antigravity
 
+import io.synapse.app.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,6 +31,8 @@ import io.synapse.core.pool.AccountStatus
 object AntigravityUi : ProviderUi {
 
     override val id = "antigravity"
+
+    override val iconRes: Int = R.drawable.ic_provider_antigravity
 
     override fun description() = "Google 账号 OAuth 登录"
 

@@ -2,6 +2,7 @@
 
 package io.synapse.app.ui.providers.meoo
 
+import io.synapse.app.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -53,6 +54,8 @@ import io.synapse.core.provider.meoo.MeooProvider
 object MeooUi : ProviderUi {
 
     override val id: String = MeooProvider.ID
+
+    override val iconRes: Int = R.drawable.ic_provider_meoo
 
     override fun description(): String =
         "阿里云账号登录 / 侧问・完整 Agent 双线路 / 每日签到积分"

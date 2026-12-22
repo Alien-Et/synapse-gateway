@@ -1,6 +1,8 @@
 package io.synapse.app.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,9 +24,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.synapse.app.ui.providers.ProviderUiRegistry
+import io.synapse.app.ui.theme.ProviderIconStyle
 
 /**
  * 供应商列表：每个供应商一张卡片（图标、说明、账号统计、启用开关），点进详情。
@@ -66,6 +72,8 @@ fun ProviderListScreen(
         val iconBrush = remember(primaryContainer, secondaryContainer) {
             Brush.linearGradient(listOf(primaryContainer, secondaryContainer))
         }
+        val iconStyle = state.providerIconStyle
+        val monochromeTint = MaterialTheme.colorScheme.onSurface
         for ((index, provider) in state.providers.withIndex()) {
             val ui = remember(provider.id) { ProviderUiRegistry.of(provider.id) }
             // enterIndex 交给 SectionCard 自己做错峰入场（不要叠两次 staggeredAppear，延迟会叠加）
@@ -79,15 +87,43 @@ fun ProviderListScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    // 渐变背景图标框
-                    Box(
-                        modifier = Modifier
+                    // 图标框：按外观设置里的底框样式渲染（白色圆角底框 / 渐变底框 / 无底框）
+                    val iconBoxModifier = when (iconStyle) {
+                        ProviderIconStyle.White -> Modifier
                             .size(48.dp)
                             .clip(MaterialTheme.shapes.medium)
-                            .background(iconBrush),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        ui?.Icon(Modifier.size(28.dp))
+                            .background(Color.White)
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant,
+                                MaterialTheme.shapes.medium,
+                            )
+                        ProviderIconStyle.Gradient -> Modifier
+                            .size(48.dp)
+                            .clip(MaterialTheme.shapes.medium)
+                            .background(iconBrush)
+                        ProviderIconStyle.None -> Modifier.size(48.dp)
+                    }
+                    Box(modifier = iconBoxModifier, contentAlignment = Alignment.Center) {
+                        val iconRes = ui?.iconRes
+                        if (iconRes != null) {
+                            // 单色图标（ChatGPT / Cline）：白底保持原色；渐变 / 无底框时染成前景色
+                            // （深色主题自动反白），否则黑色图标会和暗底糊在一起。
+                            val colorFilter = if (ui.iconMonochrome && iconStyle != ProviderIconStyle.White) {
+                                ColorFilter.tint(monochromeTint)
+                            } else {
+                                null
+                            }
+                            Image(
+                                painter = painterResource(iconRes),
+                                contentDescription = null,
+                                modifier = Modifier.size(28.dp),
+                                colorFilter = colorFilter,
+                            )
+                        } else {
+                            // 自定义供应商等没有专属图标的，回退到各自 Icon() 画的 Material 图标
+                            ui?.Icon(Modifier.size(28.dp))
+                        }
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(

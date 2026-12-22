@@ -1,5 +1,6 @@
 package io.synapse.app.ui.providers.cline
 
+import io.synapse.app.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -46,6 +47,10 @@ import io.synapse.core.provider.cline.ClineProvider
 object ClineUi : ProviderUi {
 
     override val id: String = ClineProvider.ID
+
+    override val iconRes: Int = R.drawable.ic_provider_cline
+
+    override val iconMonochrome: Boolean = true
 
     override fun description() = "免费池 + 订阅池，一个账号两池通用"
 

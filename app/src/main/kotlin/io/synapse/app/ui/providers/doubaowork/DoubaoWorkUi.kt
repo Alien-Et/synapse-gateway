@@ -1,5 +1,6 @@
 package io.synapse.app.ui.providers.doubaowork
 
+import io.synapse.app.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -50,6 +51,8 @@ import io.synapse.core.provider.doubaowork.DoubaoWorkProvider
 object DoubaoWorkUi : ProviderUi {
 
     override val id: String = DoubaoWorkProvider.ID
+
+    override val iconRes: Int = R.drawable.ic_provider_doubaowork
 
     override fun description(): String =
         "豆包网页工作台 / 办公模式全模型 / 支持工具调用与图片 / 只读签到状态"

@@ -1,5 +1,6 @@
 package io.synapse.app.ui.providers.chatgpt
 
+import io.synapse.app.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,6 +33,10 @@ import io.synapse.core.pool.AccountStatus
 object ChatGPTUi : ProviderUi {
 
     override val id = "chatgpt"
+
+    override val iconRes: Int = R.drawable.ic_provider_chatgpt
+
+    override val iconMonochrome: Boolean = true
 
     override fun description() = "ChatGPT 订阅额度（Codex 后端）"
 

@@ -2,6 +2,7 @@
 
 package io.synapse.app.ui.providers.loomy
 
+import io.synapse.app.R
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -50,6 +51,8 @@ import io.synapse.core.provider.loomy.LoomyProvider
 object LoomyUi : ProviderUi {
 
     override val id: String = "loomy"
+
+    override val iconRes: Int = R.drawable.ic_provider_loomy
 
     /** 验证码重发间隔（秒）。 */
     private const val RESEND_SECONDS = 60

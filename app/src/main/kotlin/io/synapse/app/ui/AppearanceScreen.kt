@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.synapse.app.ui.theme.DeepInk
 import io.synapse.app.ui.theme.LocalAppColors
+import io.synapse.app.ui.theme.ProviderIconStyle
 import io.synapse.app.ui.theme.ThemeMode
 import io.synapse.app.ui.theme.formatHex
 import io.synapse.app.ui.theme.parseHexColor
@@ -79,7 +80,7 @@ fun AppearanceThemeScreen(state: AppUiState, viewModel: AppViewModel, onBack: ()
 
     PageScaffold(
         title = "外观主题",
-        subtitle = "明暗模式 · 配色方案 · 金色文字",
+        subtitle = "明暗模式 · 配色方案 · 金色文字 · 图标底框",
         leading = { BackButton(onBack) },
     ) {
         // ---------------------------------------------------------- 01 明暗模式
@@ -159,6 +160,28 @@ fun AppearanceThemeScreen(state: AppUiState, viewModel: AppViewModel, onBack: ()
                 )
             }
             GradientPreview(state.goldStart, state.goldEnd)
+        }
+
+        // ---------------------------------------------------------- 04 供应商图标底框
+        EditorialGroupHeader("04", "供应商图标底框 · PROVIDER ICON STYLE", meta = "RADIO LIST")
+        SectionCard(enterIndex = 3) {
+            ModeRow(
+                "白色圆角底框",
+                "默认：48dp 白色圆角方块托底，彩色图标原色显示，深/浅色主题都清楚",
+                state.providerIconStyle == ProviderIconStyle.White,
+            ) { viewModel.setProviderIconStyle(ProviderIconStyle.White) }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            ModeRow(
+                "渐变底框",
+                "原来的主题渐变底框；单色图标（ChatGPT / Cline）在深色主题下自动反白",
+                state.providerIconStyle == ProviderIconStyle.Gradient,
+            ) { viewModel.setProviderIconStyle(ProviderIconStyle.Gradient) }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            ModeRow(
+                "无底框",
+                "图标直接放在列表里，不画底框；单色图标同样随主题反白",
+                state.providerIconStyle == ProviderIconStyle.None,
+            ) { viewModel.setProviderIconStyle(ProviderIconStyle.None) }
         }
 
         // ---------------------------------------------------------- 底部操作

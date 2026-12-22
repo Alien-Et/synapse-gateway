@@ -1,5 +1,6 @@
 package io.synapse.app.ui.providers.raccoon
 
+import io.synapse.app.R
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -38,6 +39,8 @@ import io.synapse.core.provider.ACTION_CHECKIN
 object RaccoonUi : ProviderUi {
 
     override val id: String = "raccoon"
+
+    override val iconRes: Int = R.drawable.ic_provider_raccoon
 
     override fun description(): String = "小浣熊（商汤）网页登录，用插件账号额度"
 

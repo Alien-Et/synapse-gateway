@@ -1,5 +1,6 @@
 package io.synapse.app.ui.providers.codebuddy
 
+import io.synapse.app.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -53,6 +54,8 @@ import io.synapse.core.provider.codebuddy.CodeBuddyProvider
 object CodeBuddyUi : ProviderUi {
 
     override val id = CodeBuddyProvider.ID
+
+    override val iconRes: Int = R.drawable.ic_provider_codebuddy
 
     override val managesOwnAccounts: Boolean
         get() = true
