@@ -30,6 +30,29 @@ import io.synapse.core.provider.ACTION_COMPLETE_TASKS
 import io.synapse.core.provider.ACTION_TASKS
 import io.synapse.core.provider.ProviderCapability
 
+/**
+ * 任务中心展示兜底：旧缓存可能仍保存原始 ISO 重置时间。
+ * 在展示层再格式化一次，兼容刷新前的旧数据，不要求用户先点刷新额度。
+ */
+private fun formatCopilotTaskDetail(detail: String): String {
+    val isoRegex = Regex("""\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})""")
+    return isoRegex.replace(detail) { match ->
+        val raw = match.value
+        runCatching {
+            val instant = java.time.Instant.parse(raw)
+            val local = instant.atZone(java.time.ZoneId.systemDefault())
+            val hh = local.hour.toString().padStart(2, '0')
+            val mm = local.minute.toString().padStart(2, '0')
+            val now = java.time.ZonedDateTime.now(java.time.ZoneId.systemDefault())
+            if (local.year == now.year) {
+                "${local.monthValue}月${local.dayOfMonth}日 $hh:$mm"
+            } else {
+                "${local.year}年${local.monthValue}月${local.dayOfMonth}日 $hh:$mm"
+            }
+        }.getOrDefault(raw)
+    }
+}
+
 /** 把「供应商 → 账号数」概览拼成一句话；无目标时直接说明为什么不能点。 */
 private fun List<Pair<String, Int>>.describeTargets(emptyText: String): String =
     if (isEmpty()) {
@@ -180,9 +203,18 @@ fun TaskCenterScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         SectionLabel(info.displayName)
                         Text(
-                            text = "${accounts.size} 个账号 · 可用 ${accounts.count { it.usable }}",
+                            text = "${accounts.size} 个账号",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Text(
+                            text = "可用 ${accounts.count { it.usable }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                     if (collapsible) {
@@ -218,8 +250,13 @@ fun TaskCenterScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         if (account.detail.isNotEmpty()) {
+                            val taskDetail = if (account.providerId == "copilot") {
+                                formatCopilotTaskDetail(account.detail)
+                            } else {
+                                account.detail
+                            }
                             Text(
-                                text = account.detail,
+                                text = taskDetail,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

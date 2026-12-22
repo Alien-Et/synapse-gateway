@@ -70,6 +70,26 @@ import java.util.Locale
  * `Retry-After` / `X-Ratelimit-Reset` 与错误体算出冷却时长（见 [parseExchangeCooldownMs]），
  * 冷却期内不再打 GitHub —— token 被吊销或账号被风控后，按请求频率重试只会把情况弄得更糟。
  */
+/**
+ * 把上游的 ISO-8601 重置时刻格式化成用户能看的本地时间。
+ *
+ * 输入示例：`2027-01-01T00:00:00.000Z`。
+ * 同年显示「1月1日 08:00」，跨年显示「2027年1月1日 08:00」；
+ * 本地时区由 [java.time.ZoneId.systemDefault] 决定。
+ * 解析失败保留上游原字符串，不做猜测。
+ */
+internal fun formatQuotaResetTime(raw: String): String = runCatching {
+    val instant = java.time.Instant.parse(raw.trim())
+    val local = instant.atZone(java.time.ZoneId.systemDefault())
+    val hh = local.hour.toString().padStart(2, '0')
+    val mm = local.minute.toString().padStart(2, '0')
+    val now = java.time.ZonedDateTime.now(java.time.ZoneId.systemDefault())
+    if (local.year == now.year) {
+        "${local.monthValue}月${local.dayOfMonth}日 $hh:$mm"
+    } else {
+        "${local.year}年${local.monthValue}月${local.dayOfMonth}日 $hh:$mm"
+    }
+}.getOrDefault(raw.trim())
 class CopilotProvider internal constructor(
     private val hooks: ProviderHooks = ProviderHooks(),
     private val nowMillis: () -> Long = System::currentTimeMillis,
@@ -485,7 +505,10 @@ class CopilotProvider internal constructor(
         chat?.percent?.let { parts.add("chat 剩余 $it%") }
         completions?.percent?.let { parts.add("completions 剩余 $it%") }
         val reset = root.firstString("quota_reset_date_utc", "quota_reset_date", "limited_user_reset_date")
-        if (reset.isNotEmpty()) parts.add("重置于 $reset")
+        if (reset.isNotEmpty()) {
+            val formattedReset = formatQuotaResetTime(reset)
+            parts.add("重置于 $formattedReset")
+        }
 
         val balance: Long? = when {
             premium == null -> null
