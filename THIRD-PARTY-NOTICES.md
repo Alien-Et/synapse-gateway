@@ -147,6 +147,15 @@
   `QoderStream` / `QoderFailure` / `QoderCatalog` / `QoderUsage` / `QoderCheckin`）重新组织，
   未照搬其工程结构；上游协议的常量（client id、COSY 版本、RSA 公钥、字母表）属客户端内置公开值。
 
+- 借鉴内容（WorkBuddy 通道，`packages/workbuddy` 0.2.103，2026-12-29）：
+  - 客户端版本与 `User-Agent` 形状 `WorkBuddy/<app> <appName>/<app> CLI/<cli>`
+    （不以 `WorkBuddy/<版本>` 开头会回 10085）
+  - 请求头整套身份字段（`X-IDE-Type` / `X-IDE-Name` / `X-IDE-Version`、
+    `X-Agent-Intent` / `X-Agent-Purpose` / `X-Agent-Type` / `X-Agent-Runtime`、
+    `X-Private-Data`、`X-Stainless-*`）
+  - 模型目录 `/v3/config`（两个区统一）、登录 `platform` 参数（`workbuddy` / `workbuddy-ai`）、
+    授权页 `version` / `loginSessionId`、`/v2/plugin/login/account` 取 uid / 企业 id
+
   按 MIT 要求，随附其许可全文：
 
   ```

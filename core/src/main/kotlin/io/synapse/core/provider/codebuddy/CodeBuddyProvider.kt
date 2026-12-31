@@ -1178,7 +1178,7 @@ class CodeBuddyProvider internal constructor(
      * `CLIProxyAPIPlus` 的 `applyPollHeaders` / `FetchAuthState`。
      */
     internal fun authHeaders(base: String, withBody: Boolean): Map<String, String> = buildMap {
-        put("Accept", "application/json, text/plain, */*")
+        put("Accept", "application/json")
         if (withBody) put("Content-Type", "application/json")
         put("X-Requested-With", "XMLHttpRequest")
         put("X-Domain", base)
@@ -1187,14 +1187,19 @@ class CodeBuddyProvider internal constructor(
         put("X-No-Enterprise-Id", "true")
         put("X-No-Department-Info", "true")
         put("X-Product", "SaaS")
-        put("User-Agent", CLIENT_UA)
+        put("User-Agent", "WorkBuddy/" + endpointForBase(base).appVersion)
         put("X-Request-ID", java.util.UUID.randomUUID().toString())
     }
 
+    /** 按 base 找回端点（授权头里的 User-Agent 要带该区域的客户端版本）。 */
+    private fun endpointForBase(base: String): Endpoint =
+        if (base == GLOBAL_ENDPOINT.chatBase) GLOBAL_ENDPOINT else CN_ENDPOINT
+
     override fun startDeviceAuth(region: String): DeviceAuthTicket {
-        val base = endpointOf(region).chatBase
+        val ep = endpointOf(region)
+        val base = ep.chatBase
         val (status, text) = try {
-            postJson("$base$PATH_AUTH_STATE?platform=CLI", null, "{}", authHeaders(base, withBody = true))
+            postJson("$base$PATH_AUTH_STATE?platform=${ep.platform}", null, "{}", authHeaders(base, withBody = true))
         } catch (e: Exception) {
             throw IllegalStateException("请求授权链接失败：${e.message}")
         }
@@ -1203,7 +1208,16 @@ class CodeBuddyProvider internal constructor(
         val state = data.get("state")?.asString.orEmpty()
         val authUrl = data.get("authUrl")?.asString.orEmpty()
         if (state.isEmpty() || authUrl.isEmpty()) throw IllegalStateException("授权响应缺少 state 或 authUrl")
-        return DeviceAuthTicket(loginUrl = authUrl, state = state)
+        // 官方桌面端打开授权页会带 version 与 loginSessionId：国内页面在 version < 5.8.0 时
+        // 隐藏企业微信登录入口，所以必须按当前 app 版本带
+        return DeviceAuthTicket(loginUrl = signinUrlWith(authUrl, ep.appVersion), state = state)
+    }
+
+    /** 给授权页链接补上官方客户端必带的 `version` 与 `loginSessionId` 查询参数。 */
+    internal fun signinUrlWith(authUrl: String, appVersion: String): String {
+        val sep = if (authUrl.contains("?")) "&" else "?"
+        val session = java.util.UUID.randomUUID().toString().replace("-", "").take(32)
+        return "$authUrl${sep}version=${URLEncoder.encode(appVersion, "UTF-8")}&loginSessionId=$session"
     }
 
     override fun pollDeviceAuth(state: String, region: String): DeviceAuthPoll {
@@ -1222,11 +1236,66 @@ class CodeBuddyProvider internal constructor(
         // 只有拿到 accessToken 才算成功；其余业务码一律继续轮询（与参照实现一致：
         // 非 0 只是“还没好”，当错误会让用户在浏览器里刚登录完就看到报错）
         if (code == 0L && !data?.get("accessToken")?.asString.isNullOrEmpty()) {
-            return DeviceAuthPoll.Success(toProviderAccount(credentialOf(data!!)))
+            val credential = credentialOf(data!!)
+            val who = fetchLoginAccount(endpointOf(region), state, credential.accessToken)
+            return DeviceAuthPoll.Success(toProviderAccount(mergeLoginWho(credential, who)))
         }
         // 非 0 业务码（含未预期的）继续轮询，不中断登录：
         // 参照实现也把所有非成功码当「还没好」，当错误会让用户刚在浏览器里登录完就看到报错
         return DeviceAuthPoll.Pending
+    }
+
+    /**
+     * 登录成功后取账号资料：`GET /v2/plugin/login/account?state=…`。
+     *
+     * 官方桌面端登录后靠它拿 uid / 企业 id / 昵称——token 响应里没这些字段。
+     * `12151` 是「还没好」（刚拿到 token 时上游还在建会话），等一会再试；
+     * 其它失败只当没有额外资料（uid 还能从 JWT 解，不阻塞登录）。
+     */
+    private fun fetchLoginAccount(ep: Endpoint, state: String, accessToken: String): JsonObject? {
+        val encoded = URLEncoder.encode(state, "UTF-8")
+        var attempt = 0
+        while (attempt < LOGIN_PROFILE_TRIES) {
+            attempt++
+            val (status, text) = try {
+                getJson(
+                    "${ep.chatBase}$PATH_LOGIN_ACOUNT?state=$encoded",
+                    buildMap {
+                        put("Authorization", "Bearer $accessToken")
+                        put("X-Domain", ep.origin)
+                        put("X-No-User-Id", "true")
+                        put("X-No-Enterprise-Id", "true")
+                        put("Accept", "application/json")
+                        put("User-Agent", "WorkBuddy/${ep.appVersion}")
+                    },
+                )
+            } catch (e: Exception) {
+                return null
+            }
+            val obj = runCatching { JsonParser.parseString(text).asJsonObject }.getOrNull() ?: return null
+            val code = obj.get("code")?.asLong ?: 0L
+            if (status in 200..299 && code == 0L) {
+                obj.objOrNull("data")?.let { return it }
+                return obj
+            }
+            if (code == CODE_LOGIN_PROFILE_PENDING) {
+                pause(LOGIN_PROFILE_GAP_MS)
+                continue
+            }
+            return null
+        }
+        return null
+    }
+
+    /** 把 login/account 的资料并进凭证（只填凭证里缺的字段，不覆盖已有）。 */
+    private fun mergeLoginWho(credential: Credential, who: JsonObject?): Credential {
+        if (who == null) return credential
+        val uid = who.firstString("uid", "userId", "user_id").ifEmpty { credential.uid }
+        val enterpriseId = who.firstString("enterpriseId", "enterprise_id", "entId", "tenantId", "tenant_id")
+            .ifEmpty { credential.enterpriseId }
+        val nick = who.firstString("nickname", "nickName", "displayName", "enterpriseUserName", "name", "phoneNumber")
+            .ifEmpty { credential.nickname }
+        return credential.copy(uid = uid, enterpriseId = enterpriseId, nickname = nick)
     }
 
     // ------------------------------------------------------------------ 上游
@@ -1356,33 +1425,64 @@ class CodeBuddyProvider internal constructor(
         }
     }
 
-    private fun commonHeaders(credential: Credential?): Map<String, String> {
-        val origin = originFor(credential)
-        return mapOf(
-            "Content-Type" to "application/json",
-            "Accept" to "application/json, text/plain, */*",
-            "X-Requested-With" to "XMLHttpRequest",
-            "Origin" to origin,
-            "Referer" to "$origin/",
-            "User-Agent" to CLIENT_UA,
-        )
-    }
-
-    private fun chatHeaders(credential: Credential, body: String? = null): Map<String, String> = buildMap {
-        putAll(commonHeaders(credential))
+    /**
+     * 官方客户端对每个请求都带的身份头（对齐 magpie 社区 workbuddy 插件 0.2.103）。
+     *
+     * - `User-Agent` 必须以 `WorkBuddy/<版本>` 开头，否则上游直接回 10085 拒绝；
+     * - `X-IDE-Type` / `X-IDE-Name` 都是 WorkBuddy，`X-IDE-Version` 是当前 app 版本；
+     * - `X-Agent-Intent: craft` + `X-Agent-Purpose: conversation` 是「使用端」归因头，
+     *   少了它们请求会被记成「无客户端」；
+     * - 企业账号必须同时带 X-Enterprise-Id 与 X-Tenant-Id，只带一个上游会按个人账号回答。
+     */
+    private fun signHeaders(credential: Credential): Map<String, String> = buildMap {
+        val ep = endpoint(credential)
         put("Authorization", "Bearer ${credential.accessToken}")
         if (credential.uid.isNotEmpty()) put("X-User-Id", credential.uid)
+        put("X-Domain", domainOf(credential))
+        put("X-Product", "SaaS")
+        put("X-IDE-Type", "WorkBuddy")
+        put("User-Agent", userAgentOf(ep))
+        put("X-Requested-With", "XMLHttpRequest")
+        put("X-Agent-Intent", "craft")
+        put("X-Agent-Purpose", "conversation")
+        put("X-IDE-Name", "WorkBuddy")
+        put("X-IDE-Version", ep.appVersion)
         if (credential.enterpriseId.isNotEmpty()) {
-            // 企业账号必须两个都带（与 billingHeaders 口径一致）：
-            // 官方客户端每个请求都同时发 X-Enterprise-Id 与 X-Tenant-Id；
-            // 只带一个时上游会按**个人账号**回答——模型目录/能力会退化成个人套餐。
             put("X-Enterprise-Id", credential.enterpriseId)
             put("X-Tenant-Id", credential.enterpriseId)
         }
-        if (credential.domain.isNotEmpty()) put("X-Domain", credential.domain)
-        put("X-Product", "SaaS")
-        // 官方 CLI 的会话 ID 头族（对话端点必需）：国际版缺 `X-Conversation-ID`
-        // 会直接 400「conversation id missing」。
+    }
+
+    /** 官方 CLI 的 User-Agent：`WorkBuddy/<app> <appName>/<app> CLI/<cli>`。 */
+    private fun userAgentOf(ep: Endpoint): String =
+        "WorkBuddy/${ep.appVersion} ${ep.appName}/${ep.appVersion} CLI/$CLI_VERSION"
+
+    /** X-Domain 的取值：凭证里记的域名，没有就用该区域官方主机（与官方客户端一致）。 */
+    private fun domainOf(credential: Credential): String =
+        credential.domain.ifEmpty { if (regionOf(credential) == REGION_GLOBAL) "www.workbuddy.ai" else "copilot.tencent.com" }
+
+    /**
+     * 对话请求头：signHeaders + 官方 CLI 在模型请求上额外带的头。
+     *
+     * `X-Private-Data: true` 表示用户数据不用于模型优化；
+     * `X-Agent-Type: main` / `X-Agent-Runtime: local-agent` 是 5.9 起 CLI 带的；
+     * `X-Stainless-*` 是 CLI 打包的 OpenAI SDK（7.39.0 / Node v22.21.1）自带的一整套；
+     * 会话 ID 头族（`X-Conversation-ID` 等）在 [conversationHeaders]。
+     */
+    private fun chatHeaders(credential: Credential, body: String? = null): Map<String, String> = buildMap {
+        putAll(signHeaders(credential))
+        put("Accept", "application/json")
+        put("X-Private-Data", "true")
+        put("X-Agent-Type", "main")
+        put("X-Agent-Runtime", "local-agent")
+        put("X-Stainless-Retry-Count", "0")
+        put("X-Stainless-Timeout", "1200")
+        put("X-Stainless-Lang", "js")
+        put("X-Stainless-Package-Version", STAINLESS_SDK_VERSION)
+        put("X-Stainless-OS", "Android")
+        put("X-Stainless-Arch", "arm64")
+        put("X-Stainless-Runtime", "node")
+        put("X-Stainless-Runtime-Version", STAINLESS_NODE_VERSION)
         if (body != null) putAll(conversationHeaders(body))
     }
 
@@ -1407,49 +1507,54 @@ class CodeBuddyProvider internal constructor(
             "X-Conversation-Message-ID" to uuid4(),
             "X-Request-ID" to traceId,
             "X-Trace-ID" to traceId,
-            "X-Agent-Intent" to "craft",
-            "X-Agent-Purpose" to "conversation",
-            "X-IDE-Type" to "CLI",
-            "X-IDE-Name" to "CLI",
             "x-codebuddy-request" to "1",
         )
     }
 
     /**
-     * 模型目录请求头：同 [chatHeaders]，再叠加该区域的附加头（国际版要 `X-Agent-Type: main`）。
+     * 模型目录请求头：官方 CLI 读 `/v3/config` 时只带 signHeaders + Accept
+     * （不装对话那套 X-Agent-*，也不带 X-Private-Data）。
      */
     private fun modelsHeaders(credential: Credential): Map<String, String> = buildMap {
-        putAll(chatHeaders(credential))
-        putAll(endpoint(credential).extraHeaders)
+        putAll(signHeaders(credential))
+        put("Accept", "application/json")
     }
 
+    /**
+     * 额度 / 成长 / 签到接口请求头（对齐 magpie meterAsked）。
+     *
+     * `X-IDE-Type` 同为 WorkBuddy；`User-Agent` 是 `WorkBuddy/<app>`。
+     */
     private fun billingHeaders(credential: Credential): Map<String, String> = buildMap {
+        val ep = endpoint(credential)
         put("Authorization", "Bearer ${credential.accessToken}")
         put("Accept", "application/json")
         put("Content-Type", "application/json")
         put("X-Requested-With", "XMLHttpRequest")
-        put("User-Agent", CLIENT_UA)
-        val origin = originFor(credential)
-        put("Origin", origin)
-        put("Referer", "$origin/")
+        put("User-Agent", "WorkBuddy/${ep.appVersion}")
         put("X-Product", "SaaS")
+        put("X-IDE-Type", "WorkBuddy")
         if (credential.uid.isNotEmpty()) put("X-User-Id", credential.uid)
         if (credential.enterpriseId.isNotEmpty()) {
             put("X-Enterprise-Id", credential.enterpriseId)
             put("X-Tenant-Id", credential.enterpriseId)
         }
-        if (credential.domain.isNotEmpty()) put("X-Domain", credential.domain)
+        put("X-Domain", domainOf(credential))
     }
 
     /** refresh 是唯一允许携带 X-Refresh-Token 的端点。 */
     private fun refreshHeaders(credential: Credential): Map<String, String> = buildMap {
-        putAll(commonHeaders(credential))
+        val ep = endpoint(credential)
+        put("Accept", "application/json")
+        put("Content-Type", "application/json")
+        put("User-Agent", "WorkBuddy/${ep.appVersion}")
         put("X-Refresh-Token", credential.refreshToken)
         if (credential.enterpriseId.isNotEmpty()) {
             put("X-Enterprise-Id", credential.enterpriseId)
             put("X-Tenant-Id", credential.enterpriseId)
         }
-        put("X-Auth-Refresh-Source", "workbuddy")
+        put("X-Domain", domainOf(credential))
+        put("X-Auth-Refresh-Source", "plugin")
     }
 
     /**
@@ -1699,7 +1804,12 @@ class CodeBuddyProvider internal constructor(
             val billingBase: String,
             val origin: String,
             val modelsPath: String,
-            val extraHeaders: Map<String, String> = emptyMap(),
+            /** 官方客户端 app 版本：X-IDE-Version 与 User-Agent 里的 app 版本。 */
+            val appVersion: String = APP_VERSION_CN,
+            /** 官方 CLI 的 product.json applicationName（User-Agent 第二段：WorkBuddy / workbuddy-ai）。 */
+            val appName: String = "WorkBuddy",
+            /** 授权页 platform 参数。 */
+            val platform: String = "workbuddy",
         )
 
         internal val CN_ENDPOINT = Endpoint(
@@ -1708,6 +1818,9 @@ class CodeBuddyProvider internal constructor(
             billingBase = "https://www.codebuddy.cn",
             origin = "https://www.codebuddy.cn",
             modelsPath = PATH_MODELS_CN,
+            appVersion = APP_VERSION_CN,
+            appName = "WorkBuddy",
+            platform = "workbuddy",
         )
 
         internal val GLOBAL_ENDPOINT = Endpoint(
@@ -1716,14 +1829,27 @@ class CodeBuddyProvider internal constructor(
             billingBase = "https://www.workbuddy.ai",
             origin = "https://www.workbuddy.ai",
             modelsPath = PATH_MODELS_GLOBAL,
-            // WorkBuddy AI 客户端的客户端类型标识，国际版站点要求
-            extraHeaders = mapOf("X-Agent-Type" to "main"),
+            appVersion = APP_VERSION_GLOBAL,
+            appName = "workbuddy-ai",
+            platform = "workbuddy-ai",
         )
 
         internal fun endpointOf(region: String): Endpoint =
             if (region == REGION_GLOBAL) GLOBAL_ENDPOINT else CN_ENDPOINT
 
-        const val CLIENT_UA = "CLI/2.63.2 CodeBuddy/2.63.2"
+        /**
+         * 客户端版本：对齐 magpie 社区 workbuddy 插件 0.2.103（2026-12-29）。
+         *
+         * 上游按 User-Agent 判客户端：该头不以 `WorkBuddy/<版本>` 开头直接回 **10085**。
+         * 所以版本得跟着官方客户端走，不能停在旧版本上。
+         */
+        const val APP_VERSION_CN = "5.13.2"
+        const val APP_VERSION_GLOBAL = "5.13.4"
+        const val CLI_VERSION = "2.185.0"
+
+        /** 官方 CLI 打包的 OpenAI SDK 版本 / Node（Electron 37）版本（X-Stainless-* 头）。 */
+        const val STAINLESS_SDK_VERSION = "7.39.0"
+        const val STAINLESS_NODE_VERSION = "v22.21.1"
 
         /**
          * 刷新响应既没给过期时间、新 token 也不是 JWT 时的兜底有效期（秒）。
@@ -1734,26 +1860,29 @@ class CodeBuddyProvider internal constructor(
 
         const val PATH_AUTH_STATE = "/v2/plugin/auth/state"
         const val PATH_AUTH_TOKEN = "/v2/plugin/auth/token"
+        /** 登录完成后取账号资料（uid / 企业 id / 昵称）。 */
+        const val PATH_LOGIN_ACOUNT = "/v2/plugin/login/account"
+
+        /** login/account 的「还没好」业务码：刚拿 token 时要等一下才能读到账号。 */
+        const val CODE_LOGIN_PROFILE_PENDING = 12151L
+        private const val LOGIN_PROFILE_TRIES = 4
+        private const val LOGIN_PROFILE_GAP_MS = 500L
 
         /** 接单接口按批接收 task_codes（参照实现一次最多 20 个）。 */
         private const val ACCEPT_CHUNK_SIZE = 20
         const val PATH_TOKEN_REFRESH = "/v2/plugin/auth/token/refresh"
         const val PATH_CHAT = "/v2/chat/completions"
-        const val PATH_MODELS_CN = "/console/enterprises/personal/models"
-
         /**
-         * 国际版的模型目录来源：客户端 product config（`/v3/config`）。
+         * 模型目录：两个区都走客户端 product config（`/v3/config`）。
          *
-         * 国内那条 `/console/...` 只服务网页会话：无凭证时 302 跳 OIDC 登录页，拿 Bearer token 打
-         * 它会被后端直接 500；`/v2/enterprises/personal/models` 则会一直不返回（请求挂死）。
-         * 国际版客户端（CLI / 桌面端）实际读 `/v3/config` 的 `data.agents[cli].models`，
-         * 与国内那份响应同构，解析逻辑共用。
+         * 旧版国内走网页控制台的 `/console/enterprises/personal/models`，
+         * 该接口已不再对 Bearer token 生效（返回 404），官方 CLI 与 magpie 社区插件
+         * 现在都用 `/v3/config` 的 `data.agents[cli].models` 白名单。
          */
+        const val PATH_MODELS_CN = "/v3/config"
         const val PATH_MODELS_GLOBAL = "/v3/config"
 
-        /**
-         * 模型目录路径：国内走网页控制台接口，国际版走客户端 product config。
-         */
+        /** 模型目录路径（两个区统一）。 */
         internal fun modelsPath(region: String): String = endpointOf(region).modelsPath
         /** 客户端埋点上报：成长任务的进度就记在这里（裸数组 body，见 [reportEvents]）。 */
         const val PATH_REPORT = "/v2/report"

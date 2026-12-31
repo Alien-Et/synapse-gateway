@@ -143,12 +143,10 @@ class CodeBuddyImportTest {
     }
 
     @Test
-    fun `国际版模型目录走 v3 config`() {
-        // 国内那条 console 路径只服务网页会话（无凭证 302 跳登录页），Bearer token 打它会 500
+    fun `两个区的模型目录都走 v3 config`() {
+        // 旧的国内 /console/enterprises/personal/models 对 Bearer token 已回 404；
+        // 官方 CLI 与 magpie 社区插件两个区都读 /v3/config
         assertEquals("/v3/config", CodeBuddyProvider.modelsPath(CodeBuddyProvider.REGION_GLOBAL))
-        assertEquals(
-            "/console/enterprises/personal/models",
-            CodeBuddyProvider.modelsPath(CodeBuddyProvider.REGION_CN),
-        )
+        assertEquals("/v3/config", CodeBuddyProvider.modelsPath(CodeBuddyProvider.REGION_CN))
     }
 }
