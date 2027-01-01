@@ -109,6 +109,8 @@
 | 谷歌 / ChatGPT | 浏览器 OAuth，回调到本机端口（谷歌 51121 / ChatGPT 1455） |
 | Cline | 设备授权：浏览器打开授权页、输入授权码，网关自动取回凭证 |
 | 讯飞 / 灵犀 | 手机号 + 短信验证码（讯飞要填国家码；灵犀带滑块人机校验） |
+| 华为码道 | 浏览器 OAuth（PKCE），回调到本机端口 51130；国内 / 国际站各登一次 |
+| OfficeAce | 浏览器 OAuth（PKCE），回调到本机端口 51131；与码道同账号但分开登录 |
 | 自定义 | 填 Base URL + API Key |
 
 > 浏览器登录（字节 / 商汤 / 谷歌 / ChatGPT / Cline）期间会临时拉起一条
@@ -201,6 +203,9 @@ curl http://127.0.0.1:8790/v1/models
 | `Qoder/` | `qoder/`、`qoder-cn/` | Qoder | — |
 | `豆包工作/` | `doubaowork/`、`doubao-work/` | 豆包工作 | — |
 | `秒悟/` | `meoo/` | 秒悟 | — |
+| `华为码道国内/` | `codearts-cn/` | 华为码道 | cn |
+| `华为码道国外/` | `codearts-global/` | 华为码道 | global |
+| `OfficeAce/` | `officeace/` | OfficeAce | — |
 | `<自定义标签>/` | — | 自定义供应商 | — |
 
 **中文是正名，英文是别名，两种都能用。** 界面上、`/v1/models` 里只出中文 ——

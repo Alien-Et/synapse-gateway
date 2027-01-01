@@ -8,6 +8,8 @@ import io.synapse.core.provider.codebuddy.CodeBuddyProvider
 import io.synapse.core.provider.copilot.CopilotProvider
 import io.synapse.core.provider.doubao.DoubaoProvider
 import io.synapse.core.provider.doubaowork.DoubaoWorkProvider
+import io.synapse.core.provider.huawei.CodeArtsProvider
+import io.synapse.core.provider.huawei.OfficeAceProvider
 import io.synapse.core.provider.loomy.LoomyProvider
 import io.synapse.core.provider.mcloud.MCloudProvider
 import io.synapse.core.provider.meoo.MeooProvider
@@ -143,6 +145,23 @@ internal fun registerBuiltinProviders(engine: GatewayEngine) {
 
     registry.register(
         QoderProvider(
+            hooks = engine.hooks,
+            nowMillis = { engine.now() },
+        ),
+    )
+
+    registry.register(
+        CodeArtsProvider(
+            // 站点（国内 cn / 国外 global）是用户偏好，存 provider options，不进凭证——
+            // 换站点只影响下一次登录落哪个授权页，不动已登录的账号。
+            region = { engine.providerSettings(CodeArtsProvider.ID).option("region", CodeArtsProvider.REGION_CN) },
+            hooks = engine.hooks,
+            nowMillis = { engine.now() },
+        ),
+    )
+
+    registry.register(
+        OfficeAceProvider(
             hooks = engine.hooks,
             nowMillis = { engine.now() },
         ),

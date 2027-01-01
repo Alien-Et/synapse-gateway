@@ -367,6 +367,8 @@ fun GatewayEngine.chineseRoutePrefixOf(providerId: String, region: String?): Str
             "minimax" -> "MiniMax"
             "zcode" -> "ZCode"
             "qoder" -> "Qoder"
+            "codearts" -> "华为码道"
+            "officeace" -> "OfficeAce"
             // 未知供应商沿用 id，不硬编中文
             else -> return if (region == null) providerId else "$providerId-$region"
         }

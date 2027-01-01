@@ -156,6 +156,33 @@
   - 模型目录 `/v3/config`（两个区统一）、登录 `platform` 参数（`workbuddy` / `workbuddy-ai`）、
     授权页 `version` / `loginSessionId`、`/v2/plugin/login/account` 取 uid / 企业 id
 
+- 借鉴内容（CodeArts 通道，`packages/codearts` 0.3.53，2027-01-01）：
+  - 站点模型：国内 `cn-north-4` 与国际 `ap-southeast-1` 两套 API 主机，国际站无 opengw
+    （免费额度 / benefit 全 404，一切 opengw 请求都不发）
+  - STS 换 token 的 PKCE + DPoP（ES256）流程：DPoP 证明头、refresh_token 一次一用、
+    verifier 与 DPoP 私钥必须随凭证长期保存并在续期原样复用
+  - `SDK-HMAC-SHA256` 规范请求的拼装口径（路径补 `/`、排序 query/头、空行、签名头清单、body 哈希）；
+    snap-access 按**未签名头**路由（`Agent-Type` / `X-Language`），参与签名反而算错
+  - 对话身份头族（`x-ot-client-type` / `x-ot-client-version` / `x-ot-function` /
+    `x-ot-session-id` / `user-msg-id` / `x-ot-trace-id` / `x-snap-traceid` /
+    `created-time` / `model-id` / `model-name` 等）**参与签名**的顺序
+  - 请求体整备口径：强制 `stream:true`、`max_tokens` 钳 65536、thinking 注入、
+    GLM 系 `tool_stream`、工具名 >64 字符改写（前 55 + `_` + 8 位 sha256）与响应还原、
+    国内 stop 序列删空、免费模型 `maas_type: benefit` 签名头
+  - 错误口径：200 流内嵌错误帧（`embeddedErrorStatus`）、`TM.00001041` 会话上限退避重试、
+    401/`APIG.0(301|307|602)` 刷新重发一次、403 只认 `APIG.0613|DEV.0000000[123]` 为登录失效、
+    WAF `TM.00000001` 按 503 保登录、内容审核 `InferHub.ModelArts.81011` 不换号不重发、
+    429 + `queue-status: queued` 按 `trace-id` 轮询并发闸门
+  - 模型目录三级合并（opengw gateway/config 免费模型 → `/v1/model/builtin` →
+    agent-center `gpts.models` 倍率）与「免费模型只在领过 benefit 后才列」的口径
+  - 额度 `statistics/plugin` 的指标桶、每日签到 `ops/delivery → claim → confirm` 三段、
+    benefit claim 失败一小时重试、IAM 读手机号（不在签名主机名单内）
+  - OfficeAce（AgentArts）部分：CLAW 权限检查读 MaaS Basic 凭证、MaaS `Basic base64(appKey:appSecret)`
+    鉴权对话、`V11-HMAC-SHA256` 派生密钥签名（`HMAC(HMAC(ak,sk), scope‖0x01)` 前 32 字节）、
+    订阅 `skus[].quotas[]`（`officeace_points`）+ `bonus_skus[]`、签到 403 `OfficeAce.11020604`
+    「未订购套餐」的引导口径、MaaS 401 且订阅证明积分用尽 → 429（额度问题不杀会话）、
+    计费倍率表作目录白名单（读不到不启用白名单）
+
   按 MIT 要求，随附其许可全文：
 
   ```

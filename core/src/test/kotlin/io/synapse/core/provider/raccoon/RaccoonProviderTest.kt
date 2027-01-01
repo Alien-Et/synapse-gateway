@@ -83,6 +83,9 @@ class RaccoonProviderTest {
 
     @Test
     fun `模型目录解析倍率与嵌套显存参数`() {
+        // 折扣展示按「与当前年份是否相同」决定要不要带年份：测试数据必须落在未来，
+        // 且年份取当前年（08-28 恒在年内），否则跨年后期望值就错了——时间炸弹，2027-01-01 爆的。
+        val y = java.time.LocalDate.now().year
         // 真实上游结构（2026-10 实测）：倍率在 billing_multiplier / billing_effective_multiplier，
         // context_window 与 max_tokens 嵌套在 params 里，description 才是给人看的名字。
         val body = """{"status":{"code":0},"data":{"models":[
@@ -95,8 +98,8 @@ class RaccoonProviderTest {
              "billing_multiplier":0.25,"billing_effective_multiplier":0,
              "billing_status":"limited_free",
              "billing_discounts":[{"name":"限免至10月31日","multiplier":0,
-                                   "start_at":"2026-08-28T00:00:00+08:00",
-                                   "end_at":"2026-11-01T00:00:00+08:00"}],
+                                   "start_at":"${y}-08-28T00:00:00+08:00",
+                                   "end_at":"${y}-11-01T00:00:00+08:00"}],
              "params":{"context_window":1000000,"max_tokens":100000}}
         ]}}"""
         withUpstream(path = "/api/web/llm/v2/model_catalog", body = body) { base ->

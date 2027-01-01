@@ -64,6 +64,8 @@ internal val EN_REGION_PREFIXES = mapOf(
     "codebuddy-global" to "global",
     "workbuddy-global" to "global",
     "trae-global" to "global",
+    "codearts-cn" to "cn",
+    "codearts-global" to "global",
 )
 
 
@@ -73,6 +75,8 @@ internal val CN_REGION_PREFIXES = mapOf(
     "字节国内" to "cn",
     "腾讯国外" to "global",
     "字节国外" to "global",
+    "华为码道国内" to "cn",
+    "华为码道国外" to "global",
 )
 
 
@@ -122,6 +126,11 @@ internal val EN_ROUTE_PREFIXES = mapOf(
     "qoder-cn" to "qoder",
     // 秒悟（meoo）：与中文正名「秒悟」等价；其它 14 家都有英文别名，不能只漏它
     "meoo" to "meoo",
+    // 华为码道：区域型，只收带区域的写法（裸名解析不出区域，与腾讯/字节同规则）
+    "codearts-cn" to "codearts",
+    "codearts-global" to "codearts",
+    // OfficeAce（华为 AgentArts）：无区域，单标签
+    "officeace" to "officeace",
 )
 
 
@@ -165,6 +174,11 @@ internal val CN_ROUTE_PREFIXES = mapOf(
     "Qoder" to "qoder",
     // 秒悟（阿里云 oneday 账号的 Agent 平台）。无区域概念，只有「个人版」一个入口。
     "秒悟" to "meoo",
+    // 华为码道（华为云 CodeArts）。区域型：国内/国外站是两套独立登录的账号。
+    "华为码道国内" to "codearts",
+    "华为码道国外" to "codearts",
+    // OfficeAce（华为云 AgentArts / MaaS）。与码道同一华为云账号但凭证分存，无区域概念。
+    "OfficeAce" to "officeace",
 )
 
 /**
