@@ -66,19 +66,26 @@ class CodeArtsProvider internal constructor(
         val pkce: HuaweiCrypto.Pkce,
         val dpop: HuaweiCrypto.DpopKey,
         val ticketId: String,
+        /** 发起顺序：回调不带 ticket_id 时取最新一条（而不是随机的 hashCode）。 */
+        val order: Long,
     )
 
     private val pending = ConcurrentHashMap<String, PendingLogin>()
+    private val pendingOrder = java.util.concurrent.atomic.AtomicLong()
 
     override val callbackPort: Int get() = CALLBACK_PORT
     override val callbackPath: String get() = HuaweiOAuth.CALLBACK_PATH
 
     override fun buildAuthUrl(): String {
         val international = region().lowercase() == REGION_GLOBAL
+        // 一次只保留一条进行中的登录：重试时旧 PKCE 作废。授权码与其 challenge
+        // 绑定，多条并存且回调不带 ticket_id 时会挑错组 —— STS 回 5.1805 无效授权码。
+        pending.clear()
         val login = PendingLogin(
             pkce = HuaweiCrypto.newPkce(),
             dpop = HuaweiCrypto.newDpopKey(),
             ticketId = HuaweiCrypto.randomHex(16),
+            order = pendingOrder.incrementAndGet(),
         )
         pending[login.ticketId] = login
         return HuaweiOAuth.buildLoginUrl(callbackPort, login.pkce, login.ticketId, international)
@@ -93,10 +100,12 @@ class CodeArtsProvider internal constructor(
             ?: throw IllegalStateException("回调里没有 code 参数")
         // 回调可能带 ticket_id；没有就取最近一次发起的登录（常见：单标签页登录）。
         val ticketId = io.synapse.core.provider.queryParam(callbackUrl, "ticket_id")
-        val login = pending.entries.maxByOrNull { entry ->
-            if (entry.key == ticketId) Long.MAX_VALUE else entry.key.hashCode().toLong()
-        }?.value ?: throw IllegalStateException("没有进行中的登录，请重新发起")
-        if (ticketId != null) pending.remove(ticketId) else pending.clear()
+        val login = ticketId?.let { pending[it] }
+            ?: pending.entries.maxByOrNull { it.value.order }?.value
+            ?: throw IllegalStateException("没有进行中的登录，请重新发起")
+        // 授权码一次一用：消费即清空，同一回调再进来（结果页刷新/重试）直接报
+        // 「没有进行中的登录」，不会拿同一个 code 去撞 STS 的 STS5.1805。
+        pending.clear()
         val international = region().lowercase() == REGION_GLOBAL
         val token = HuaweiOAuth.exchangeCode(code, login.pkce.verifier, callbackPort, login.dpop, nowMillis())
         val credential = HuaweiCredential(
@@ -187,8 +196,14 @@ class CodeArtsProvider internal constructor(
 
         while (true) {
             // 临期（2 分钟内）先续期：带过期 token 打上游会 401，被判成 SESSION_DEAD。
+            // 续期成功必须**立刻写回账号池**：refresh_token 一次一用，池里留着旧的那把，
+            // 下次续期必然 invalid_grant——表现就是「一直提示凭证失效需要重新登录」。
             if (!refreshedOnce && credential.expiresAt - nowMillis() <= REFRESH_LEAD_MS) {
-                credential = refreshCredential(credential) ?: credential
+                val renewed = renewUnderLock(account.uid, credential)
+                if (renewed != null) {
+                    credential = renewed
+                    hooks.onAccountUpdated(account.copy(secret = renewed.toJson().toString()))
+                }
             }
 
             val session = CodeArtsChat.conversationSessionId(credential, prepared)
@@ -196,17 +211,21 @@ class CodeArtsProvider internal constructor(
             val now = nowMillis()
             val identity = identityHeaders(credential, model, session, turn, now)
             val extraSigned = if (isBenefitModel(account, model)) mapOf("maas_type" to "benefit") else emptyMap()
+            val signed = HuaweiCrypto.signSdkHmacSha256(
+                accessKey = credential.accessKeyId,
+                secretKey = credential.secretAccessKey,
+                securityToken = credential.securityToken,
+                method = "POST",
+                url = url,
+                body = prepared,
+                extraHeaders = extraSigned + identity,
+                nowMillis = now,
+            )
             val headers = buildMap {
-                putAll(HuaweiCrypto.signSdkHmacSha256(
-                    accessKey = credential.accessKeyId,
-                    secretKey = credential.secretAccessKey,
-                    securityToken = credential.securityToken,
-                    method = "POST",
-                    url = url,
-                    body = prepared,
-                    extraHeaders = extraSigned + identity,
-                    nowMillis = now,
-                ))
+                // host 参与签名但**不发送**：与 GET 路径（CodeArtsApi.signedRequest）同款纪律。
+                // 显式设置 Host 时 Android HttpURLConnection 会把它与自动推导的 Host 并存/
+                // 覆盖，服务端按 SignedHeaders 查 Host 值时对不上 → APIG.0301。
+                signed.forEach { (k, v) -> if (!k.equals("host", ignoreCase = true)) put(k, v) }
                 put("User-Agent", USER_AGENT)
                 put("Chat-Id", session)
                 put("Accept", "text/event-stream")
@@ -242,7 +261,7 @@ class CodeArtsProvider internal constructor(
                 conn.disconnect()
                 if (refreshedOnce) return FailedChatCall(status, body.ifEmpty { "凭证失效且刷新后仍被拒" })
                 refreshedOnce = true
-                val renewed = refreshCredential(credential)
+                val renewed = renewUnderLock(account.uid, credential)
                 if (renewed == null) {
                     hooks.onAccountError(
                         ID, account.uid,
@@ -251,6 +270,7 @@ class CodeArtsProvider internal constructor(
                     return FailedChatCall(401, "登录已失效，需要重新登录")
                 }
                 credential = renewed
+                hooks.onAccountUpdated(account.copy(secret = renewed.toJson().toString()))
                 continue
             }
 
@@ -267,6 +287,15 @@ class CodeArtsProvider internal constructor(
 
             if (status !in 200..299) {
                 conn.disconnect()
+                // APIG.0301 诊断：签名清单 vs 发送清单 + 关键头值，logcat 可见。
+                hooks.onLog(
+                    "codearts-401 status=$status body=${body.take(220)} | signed=" +
+                        (headers["Authorization"]?.substringAfter("SignedHeaders=")?.substringBefore(",") ?: "") +
+                        " | sent=" + headers.keys.joinToString(",") +
+                        " | sdkDate=" + headers["x-sdk-date"] +
+                        " | tokenLen=" + (headers["x-security-token"]?.length ?: 0) +
+                        " | bodyLen=" + prepared.toByteArray().size,
+                )
                 return FailedChatCall(status, body)
             }
 
@@ -309,6 +338,10 @@ class CodeArtsProvider internal constructor(
         now: Long,
     ): Map<String, String> {
         val displayName = model
+        // ⚠️ 不带 `x-ot-parent-session-id`（官方客户端发空值）：Android 的
+        // HttpURLConnection 对**空值头**的发送行为不可靠，一旦平台把它丢掉，
+        // 服务端按 Authorization 里的 SignedHeaders 重建 canonical 就对不上
+        // （APIG.0301 verify signature fail）。它不参与签名也不发送，两边一致。
         return mapOf(
             "x-ot-client-type" to "CLI",
             "x-ot-client-version" to CLIENT_VERSION,
@@ -316,7 +349,6 @@ class CodeArtsProvider internal constructor(
             "x-ot-session-id" to session,
             "user-session-id" to session,
             "user-msg-id" to turn,
-            "x-ot-parent-session-id" to "",
             "x-ot-trace-id" to HuaweiCrypto.randomHex(32),
             "x-snap-traceid" to HuaweiCrypto.randomHex(32),
             "x-ot-span-id" to HuaweiCrypto.randomHex(16),
@@ -325,10 +357,7 @@ class CodeArtsProvider internal constructor(
             "model-name" to URLEncoder.encode(displayName, "UTF-8"),
             "X-Language" to "zh-cn",
             "client-ip" to "127.0.0.1",
-        ).let { signed ->
-            // 内容类型由签名封装自动带上（非 GET）；这里只补它没有的。
-            signed
-        }
+        )
     }
 
     /**
@@ -493,7 +522,7 @@ class CodeArtsProvider internal constructor(
         val credential = parse(account) ?: return null
         // 只在临期时续期（提前量含调用方给的 skew）。
         if (credential.expiresAt - nowMillis() > (REFRESH_LEAD_MS + skewSeconds * 1000)) return null
-        return refreshCredential(credential)?.let { renewed ->
+        return renewUnderLock(account.uid, credential)?.let { renewed ->
             account.copy(secret = renewed.toJson().toString())
         }
     }
@@ -503,6 +532,39 @@ class CodeArtsProvider internal constructor(
      * `refresh_token` 一次一用：成功必须立刻持久化（由调用方写回），失败时旧 token
      * 可能已被消费——这是协议约束，不是实现缺陷。
      */
+    /**
+     * 同账号续期串行化 + 刚续过 60 秒内直接复用新凭证。
+     *
+     * 引擎的定期续期与请求内续期可能几乎同时触发；`refresh_token` 一次一用，
+     * 并发两发必有一发撞 `STS5.1806`（token 已用），账号就此判死。锁 + 时间窗
+     * 保证一把 token 只被消费一次。
+     */
+    private val renewLocks = ConcurrentHashMap<String, Any>()
+    private val lastRenewed = ConcurrentHashMap<String, Pair<Long, HuaweiCredential>>()
+
+    private fun renewUnderLock(uid: String, credential: HuaweiCredential): HuaweiCredential? {
+        val recent = lastRenewed[uid]
+        if (recent != null && nowMillis() - recent.first < RENEW_REUSE_MS &&
+            recent.second.refreshToken != credential.refreshToken
+        ) {
+            // 刚有人续过：直接用续好的那份，不再消费手上这把（多半已是废 token）。
+            return recent.second
+        }
+        if (recent != null && recent.second.refreshToken == credential.refreshToken &&
+            nowMillis() - recent.first < RENEW_REUSE_MS
+        ) {
+            return recent.second
+        }
+        val lock = renewLocks.getOrPut(uid) { Any() }
+        synchronized(lock) {
+            val inside = lastRenewed[uid]
+            if (inside != null && nowMillis() - inside.first < RENEW_REUSE_MS) return inside.second
+            val renewed = refreshCredential(credential) ?: return null
+            lastRenewed[uid] = nowMillis() to renewed
+            return renewed
+        }
+    }
+
     private fun refreshCredential(credential: HuaweiCredential): HuaweiCredential? {
         val dpop = credential.dpop ?: return null
         return try {
@@ -584,6 +646,9 @@ class CodeArtsProvider internal constructor(
 
         /** 临期续期的提前量。 */
         private const val REFRESH_LEAD_MS = 120_000L
+
+        /** 同一账号两次续期间的最小间隔（一把 refresh_token 只消费一次）。 */
+        private const val RENEW_REUSE_MS = 60_000L
 
         private const val QUEUE_POLL_INTERVAL_MS = 2_000L
     }

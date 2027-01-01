@@ -6,6 +6,7 @@ import com.google.gson.JsonParser
 import io.synapse.core.provider.ProviderModel
 import io.synapse.core.util.NetworkErrorText
 import io.synapse.core.util.arrayOrNull
+import io.synapse.core.util.bool
 import io.synapse.core.util.asObjectOrNull
 import io.synapse.core.util.firstString
 import io.synapse.core.util.HttpSupport
@@ -397,6 +398,7 @@ object CodeArtsApi {
         var claimedTotal = 0L
         var alreadyDone = false
         val failures = ArrayList<String>()
+        val ineligibles = ArrayList<String>()
         for (item in daily) {
             val campaignId = item.stringOrNull("campaignId") ?: continue
             val status = item.stringOrNull("status").orEmpty()
@@ -406,8 +408,11 @@ object CodeArtsApi {
                 claimedTotal += amount
                 continue
             }
-            if (status !in CLAIMABLE_STATUSES && status.isNotEmpty() && status != "CLAIMED") {
-                failures.add("活动「${item.stringOrNull("title").orEmpty()}」当前状态不可领取（$status）")
+            // 可领取与否以**上游的 claimable 字段**为准（IDE 的领取按钮也按它置灰）：
+            // 状态词表很宽（ELIGIBLE/PUBLISHED/…），自己维护白名单必然漏判——
+            // `ELIGIBLE` 明明有资格，按白名单会被误报成「不可领取」。
+            if (!item.bool("claimable")) {
+                ineligibles.add("活动「${item.stringOrNull("title").orEmpty()}」当前不可领取（$status）")
                 continue
             }
             val claim = snapRequest("POST", station.snap + PATH_OPS_CLAIM, credential,
@@ -442,13 +447,14 @@ object CodeArtsApi {
         return when {
             failures.isNotEmpty() -> ProviderActionResultLike(ok = false, message = failures.joinToString("；"))
             claimedTotal > 0 && !alreadyDone -> ProviderActionResultLike(ok = true, message = "+$claimedTotal 积分")
-            else -> ProviderActionResultLike(ok = true, message = "今天已领取")
+            alreadyDone -> ProviderActionResultLike(ok = true, message = "今天已领取")
+            ineligibles.isNotEmpty() -> ProviderActionResultLike(ok = false, message = ineligibles.joinToString("；"))
+            else -> ProviderActionResultLike(ok = false, message = "当前没有可领取的每日活动")
         }
     }
 
     private val DAILY_CHECKIN_TITLE = Regex("签到|每日")
     private val CLAIMED_STATUSES = setOf("CLAIMED", "CONFIRMED", "CONSUMED")
-    private val CLAIMABLE_STATUSES = setOf("PUBLISHED", "PENDING", "ONGOING", "UNCLAIMED", "")
 
     /**
      * 从 `statistics/plugin` 的 metrics 抽额度包明细（总积分以外的三类 + 每类剩余）。

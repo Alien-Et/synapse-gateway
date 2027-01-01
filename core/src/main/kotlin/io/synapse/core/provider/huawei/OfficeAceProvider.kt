@@ -59,12 +59,23 @@ class OfficeAceProvider internal constructor(
         val pkce: HuaweiCrypto.Pkce,
         val dpop: HuaweiCrypto.DpopKey,
         val ticketId: String,
+        /** 发起顺序：回调不带 ticket_id 时取最新一条（而不是随机的 hashCode）。 */
+        val order: Long,
     )
 
     private val pending = ConcurrentHashMap<String, PendingLogin>()
+    private val pendingOrder = java.util.concurrent.atomic.AtomicLong()
 
     override fun buildAuthUrl(): String {
-        val login = PendingLogin(HuaweiCrypto.newPkce(), HuaweiCrypto.newDpopKey(), HuaweiCrypto.randomHex(16))
+        // 一次只保留一条进行中的登录：重试时旧 PKCE 作废。授权码与其 challenge
+        // 绑定，多条并存且回调不带 ticket_id 时会挑错组 —— STS 回 5.1805 无效授权码。
+        pending.clear()
+        val login = PendingLogin(
+            HuaweiCrypto.newPkce(),
+            HuaweiCrypto.newDpopKey(),
+            HuaweiCrypto.randomHex(16),
+            pendingOrder.incrementAndGet(),
+        )
         pending[login.ticketId] = login
         return HuaweiOAuth.buildLoginUrl(callbackPort, login.pkce, login.ticketId, international = false)
     }
@@ -76,10 +87,12 @@ class OfficeAceProvider internal constructor(
         val code = io.synapse.core.provider.queryParam(callbackUrl, "code")
             ?: throw IllegalStateException("回调里没有 code 参数")
         val ticketId = io.synapse.core.provider.queryParam(callbackUrl, "ticket_id")
-        val login = pending.entries.maxByOrNull { entry ->
-            if (entry.key == ticketId) Long.MAX_VALUE else entry.key.hashCode().toLong()
-        }?.value ?: throw IllegalStateException("没有进行中的登录，请重新发起")
-        if (ticketId != null) pending.remove(ticketId) else pending.clear()
+        val login = ticketId?.let { pending[it] }
+            ?: pending.entries.maxByOrNull { it.value.order }?.value
+            ?: throw IllegalStateException("没有进行中的登录，请重新发起")
+        // 授权码一次一用：消费即清空，同一回调再进来（结果页刷新/重试）直接报
+        // 「没有进行中的登录」，不会拿同一个 code 去撞 STS 的 STS5.1805。
+        pending.clear()
         val token = HuaweiOAuth.exchangeCode(code, login.pkce.verifier, callbackPort, login.dpop, nowMillis())
         val credential = HuaweiCredential(
             accessKeyId = token.accessKeyId,
@@ -209,7 +222,7 @@ class OfficeAceProvider internal constructor(
         //      续期后仍被拒且订阅证明积分用尽 → 429（额度问题不该杀会话）。 ----
         if (status == 401 || status == 403) {
             conn.disconnect()
-            val renewed = refreshCredential(credential)
+            val renewed = renewUnderLock(account.uid, credential)
             if (renewed != null && renewed.modelAppKey != credential.modelAppKey) {
                 hooks.onAccountUpdated(account.copy(secret = renewed.toJson().toString()))
                 val retryConn = try {
@@ -334,8 +347,28 @@ class OfficeAceProvider internal constructor(
     override fun refreshAccount(account: ProviderAccount, skewSeconds: Long): ProviderAccount? {
         val credential = parse(account) ?: return null
         if (credential.expiresAt - nowMillis() > (REFRESH_LEAD_MS + skewSeconds * 1000)) return null
-        val renewed = refreshCredential(credential) ?: return null
+        val renewed = renewUnderLock(account.uid, credential) ?: return null
         return account.copy(secret = healMaas(renewed).toJson().toString())
+    }
+
+    /**
+     * 同账号续期串行化 + 60 秒复用窗（与码道同款纪律）：
+     * `refresh_token` 一次一用，定期续期与请求内续期并发两发必有一发判死账号。
+     */
+    private val renewLocks = ConcurrentHashMap<String, Any>()
+    private val lastRenewed = ConcurrentHashMap<String, Pair<Long, HuaweiCredential>>()
+
+    private fun renewUnderLock(uid: String, credential: HuaweiCredential): HuaweiCredential? {
+        val recent = lastRenewed[uid]
+        if (recent != null && nowMillis() - recent.first < RENEW_REUSE_MS) return recent.second
+        val lock = renewLocks.getOrPut(uid) { Any() }
+        synchronized(lock) {
+            val inside = lastRenewed[uid]
+            if (inside != null && nowMillis() - inside.first < RENEW_REUSE_MS) return inside.second
+            val renewed = refreshCredential(credential) ?: return null
+            lastRenewed[uid] = nowMillis() to renewed
+            return renewed
+        }
     }
 
     /** 续期一次：同一 client（codearts-agent）带 code_verifier；失败返回 null。 */
@@ -386,5 +419,8 @@ class OfficeAceProvider internal constructor(
 
         /** 临期续期提前量（上游客户端为 10 分钟）。 */
         private const val REFRESH_LEAD_MS = 600_000L
+
+        /** 同一账号两次续期间的最小间隔（一把 refresh_token 只消费一次）。 */
+        private const val RENEW_REUSE_MS = 60_000L
     }
 }

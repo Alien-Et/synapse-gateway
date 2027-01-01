@@ -230,7 +230,11 @@ object HuaweiCrypto {
         headers["x-sdk-date"] = date
         headers["x-sdk-content-sha256"] = payloadHash
         headers["x-security-token"] = securityToken
-        headers.putAll(extraHeaders)
+        // 参与签名的头名一律**小写**：华为官方 SDK 与 APIG 服务端重建 canonical 时
+        // 都把头名转小写（参考实现的 inferenceHeaders 也经 `new Headers()` 规范化）。
+        // 客户端若用 `X-Language` 这类混合大小写签名，服务端按小写重算就对不上——
+        // 表现正是 APIG.0301 verify ak sk signature fail。
+        extraHeaders.forEach { (k, v) -> headers[k.lowercase()] = v }
         if (!method.equals("GET", ignoreCase = true)) headers["content-type"] = "application/json"
         val signed = headers.keys.sorted()
         val canonical = buildString {
