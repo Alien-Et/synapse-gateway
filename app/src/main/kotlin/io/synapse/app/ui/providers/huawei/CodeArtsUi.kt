@@ -41,7 +41,7 @@ object CodeArtsUi : ProviderUi {
 
     override val id = "codearts"
 
-    override val iconRes: Int? = null
+    override val iconRes: Int = io.synapse.app.R.drawable.ic_provider_codearts
 
     override fun description() = "华为云账号 OAuth 登录，国内 / 国际站各登一次"
 

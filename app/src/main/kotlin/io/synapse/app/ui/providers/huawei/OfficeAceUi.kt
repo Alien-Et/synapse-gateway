@@ -37,7 +37,7 @@ object OfficeAceUi : ProviderUi {
 
     override val id = "officeace"
 
-    override val iconRes: Int? = null
+    override val iconRes: Int = io.synapse.app.R.drawable.ic_provider_officeace
 
     override fun description() = "华为云账号 OAuth 登录（与码道分开登录，互不影响）"
 
