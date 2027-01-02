@@ -1023,15 +1023,11 @@ class CodeBuddyProvider internal constructor(
                 if (data?.boolOrNull("today_checked_in") == true ||
                     data?.boolOrNull("todayCheckedIn") == true
                 ) {
+                    // 只报「今日已签到」：today_credit 是**今天已经到账**的数，
+                    // 摆进提示里会让每次点击看起来都像又发了一遍积分。数值进日志。
                     val credit = data.firstNumber("today_credit", "daily_credit") ?: 0.0
-                    val creditText = if (credit > 0 && credit == credit.toLong().toDouble()) {
-                        "（+${credit.toLong()}）"
-                    } else if (credit > 0) {
-                        "（+$credit）"
-                    } else {
-                        ""
-                    }
-                    return ProviderActionResult.success("今日已签到$creditText")
+                    if (credit > 0) hooks.onLog("腾讯：今日已签到（今天已到账 " + credit + " 积分）")
+                    return ProviderActionResult.success("今日已签到")
                 }
                 if (data?.boolOrNull("active") == false) {
                     return ProviderActionResult.failure("签到活动当前未激活")
