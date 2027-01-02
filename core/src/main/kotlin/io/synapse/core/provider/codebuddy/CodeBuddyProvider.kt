@@ -159,7 +159,15 @@ class CodeBuddyProvider internal constructor(
         }
         if (status !in 200..299) {
             val errorBody = runCatching { HttpSupport.readLimited(conn.errorStream) }.getOrDefault("")
+            // WWW-Authenticate 必须在断开连接前读：它是区分「真失效」与「裸 401」的权威信号
+            val wwwAuth = conn.getHeaderField("WWW-Authenticate")
             conn.disconnect()
+            if (isBareUnauthorized(status, errorBody, wwwAuth)) {
+                // 裸 401 ≠ 登录失效：账号保持可用、绝不去花一次性 refresh_token，
+                // 按「可退避重试」（429 → SOFT_RATE）交回引擎。
+                hooks.onLog("腾讯裸 401（凭证未判定失效，保持登录态）：${errorBody.trim().take(120)}")
+                return FailedChatCall(429, BARE_401_MESSAGE)
+            }
             return FailedChatCall(status, errorBody)
         }
 
@@ -1573,6 +1581,10 @@ class CodeBuddyProvider internal constructor(
      * 完整 URL 与状态码降级到 `hooks.onLog`（排查用），界面不再展示。
      */
     private fun failure(prefix: String, endpoint: Endpoint, url: String, status: Int, body: String): String {
+        // 裸 401（HTML 页）不是登录失效：文案要直接说清，别让用户去重新登录
+        if (isBareUnauthorized(status, body)) {
+            return "$prefix：$BARE_401_MESSAGE"
+        }
         val detail = describeBody(body).removePrefix("：")
         val region = endpoint.label
         // 已经有可读原因：直接给「签到：今天已签到，请明天再来」
@@ -1745,6 +1757,10 @@ class CodeBuddyProvider internal constructor(
 
     companion object {
         const val ID = "codebuddy"
+
+        /** 裸 401 的统一文案：账号没坏，只是边缘层临时拒绝。 */
+        const val BARE_401_MESSAGE =
+            "上游边缘层临时拒绝了这次请求（裸 401）；账号凭证未被判定失效，稍后再试即可，无需重新登录"
 
         const val ACTION_CHECKIN = io.synapse.core.provider.ACTION_CHECKIN
 
@@ -2205,4 +2221,23 @@ private fun describeBody(body: String): String {
     val message = obj?.firstString("msg", "message", "desc", "error") ?: ""
     if (message.isNotEmpty()) return "：$message"
     return "：${body.trim().take(160)}"
+}
+
+/**
+ * 裸 401 判定：上游边缘层（openresty）对**凭证完全有效**的请求也会回的 HTML 401 页。
+ *
+ * 真正的凭证失效只有两种可信信号：
+ * 1. 401 + `WWW-Authenticate` 带 `error="invalid_token"`；
+ * 2. 401 的 JSON 体里带业务码。
+ *
+ * 其余（HTML 页 / 空 body / 解析不出业务码）都是裸 401，绝不能按登录失效处理——
+ * refresh_token 一次一用，为裸 401 去刷新一旦被拒就是 12153「refresh token 已吊销」，
+ * 账号被永久登出（实测案例：一批账号因此一夜全灭）。
+ */
+internal fun isBareUnauthorized(status: Int, body: String, wwwAuthenticate: String? = null): Boolean {
+    if (status != 401) return false
+    if (wwwAuthenticate?.contains("invalid_token", ignoreCase = true) == true) return false
+    val obj = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull()
+    if (obj != null && obj.firstString("code").isNotEmpty()) return false
+    return true
 }

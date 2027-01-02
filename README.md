@@ -434,7 +434,7 @@ trae-global/qwen-max            →  字节国外/qwen-max
 
 | id | 名称 | 上游 | 说明 |
 |---|---|---|---|
-| `codebuddy` | 腾讯 | 国内 `copilot.tencent.com` / 国外 `workbuddy.ai` | 客户端身份须对齐官方 WorkBuddy 桌面端：`User-Agent` 必须 `WorkBuddy/<版本>` 开头（旧格式会回 10085）；模型目录两区都走 `/v3/config`；登录 `platform=workbuddy`（国际 `workbuddy-ai`）+ authUrl 带 `version`/`loginSessionId`，拿 token 后再取 `/v2/plugin/login/account`；上游拒绝非流式，网关强制 `stream:true`；频率限制文案带重置时刻时冷却到那一刻（上限 24h+5min）；安全过滤拒绝文案（`content_filter`）从流里摘掉、保留 finish/usage |
+| `codebuddy` | 腾讯 | 国内 `copilot.tencent.com` / 国外 `workbuddy.ai` | 客户端身份须对齐官方 WorkBuddy 桌面端：`User-Agent` 必须 `WorkBuddy/<版本>` 开头（旧格式会回 10085）；模型目录两区都走 `/v3/config`；登录 `platform=workbuddy`（国际 `workbuddy-ai`）+ authUrl 带 `version`/`loginSessionId`，拿 token 后再取 `/v2/plugin/login/account`；上游拒绝非流式，网关强制 `stream:true`；频率限制文案带重置时刻时冷却到那一刻（上限 24h+5min）；裸 401（HTML 页）按退避重试处理、不当登录失效；安全过滤拒绝文案（`content_filter`）从流里摘掉、保留 finish/usage |
 | `trae` | 字节 | 国内 `trae.cn` / 国外 `trae.ai` | SOLO 私有通道，协议转换最重 |
 | `antigravity` | 谷歌 | `cloudcode-pa.googleapis.com` | Gemini 风格协议 |
 | `loomy` | 讯飞 | `xfinfr.com` | 鉴权失败返回 HTTP 200 + 业务码 |
