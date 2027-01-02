@@ -1010,7 +1010,10 @@ class CodeBuddyProvider internal constructor(
         val credential = parse(account) ?: return ProviderActionResult.failure("凭证无法解析")
         return try {
             val url = "${billingBase(credential)}$PATH_CHECKIN"
-            val (status, text) = postJson(url, credential, "{}", billingHeaders(credential))
+            // 签到端点要用 Electron UA（见 checkinAgent），普通 UA 会被边缘层裸 401
+            val headers = billingHeaders(credential).toMutableMap()
+            headers["User-Agent"] = checkinAgent(endpoint(credential))
+            val (status, text) = postJson(url, credential, "{}", headers)
             val message = extractMessage(text)
             // 「今天已签到」不是失败：上游用 HTTP 400 + 一句中文表达，
             // 如果按失败处理，用户看到的是一条红字报错，其实今天完全没事。
@@ -1029,6 +1032,18 @@ class CodeBuddyProvider internal constructor(
         }
     }
 
+    /**
+     * 签到专用 UA：从客户端 5.12.0 起，两个签到计费端点（checkin-activity-status /
+     * daily-checkin）改由桌面端用 **Electron 应用自身的 UA** 发送
+     * （5.12.5 的 buildCheckinHeaders：app.userAgentFallback），不再是
+     * `WorkBuddy/<版本>`——用错 UA 会被边缘层回裸 401（实测）。
+     *
+     * Electron 37 的 UA 形状：`Mozilla/5.0 (<os>) AppleWebKit/537.36 (KHTML, like
+     * Gecko) <name>/<app> Chrome/<chrome> Electron/<electron> Safari/537.36`；
+     * 客户端还会在 Chrome/ 前补 `<applicationName>/<app>`，已有同名 token（不区分
+     * 大小写）则不补——国内构建的 Electron 名与 applicationName 都是 WorkBuddy，
+     * 所以 token 只出现一次；国外构建的 Electron 名是去掉空格的 WorkBuddyAI。
+     */
     // ------------------------------------------------------------------ 凭证
 
     private val refreshLock = Any()
@@ -1861,6 +1876,23 @@ class CodeBuddyProvider internal constructor(
          */
         const val APP_VERSION_CN = "5.13.2"
         const val APP_VERSION_GLOBAL = "5.13.4"
+
+        /** 签到 UA 里的 Electron 标识（官方桌面构建 5.13.x 实测值）。 */
+        const val CHECKIN_ELECTRON_CHROME = "138.0.7204.251"
+        const val CHECKIN_ELECTRON_VERSION = "37.10.3"
+
+        internal fun checkinAgent(endpoint: Endpoint): String {
+            val electronName = if (endpoint.appName.equals("WorkBuddy", ignoreCase = true)) "WorkBuddy" else "WorkBuddyAI"
+            val app = endpoint.appVersion
+            val names = if (electronName.equals(endpoint.appName, ignoreCase = true)) {
+                "$electronName/$app"
+            } else {
+                "$electronName/$app ${endpoint.appName}/$app"
+            }
+            return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) $names Chrome/$CHECKIN_ELECTRON_CHROME " +
+                "Electron/$CHECKIN_ELECTRON_VERSION Safari/537.36"
+        }
         const val CLI_VERSION = "2.185.0"
 
         /** 官方 CLI 打包的 OpenAI SDK 版本 / Node（Electron 37）版本（X-Stainless-* 头）。 */
