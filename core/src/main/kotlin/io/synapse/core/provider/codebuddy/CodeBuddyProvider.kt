@@ -31,6 +31,7 @@ import io.synapse.core.provider.StreamFailureChatCall
 import io.synapse.core.provider.StreamingChatCall
 import io.synapse.core.provider.UpstreamError
 import io.synapse.core.provider.ProviderHooks
+import io.synapse.core.util.boolOrNull
 import io.synapse.core.util.arrayOrNull
 import io.synapse.core.util.bodySnippet
 import io.synapse.core.protocol.FALLBACK_CONVERSATION_ID
@@ -1009,16 +1010,48 @@ class CodeBuddyProvider internal constructor(
     private fun checkin(account: ProviderAccount): ProviderActionResult {
         val credential = parse(account) ?: return ProviderActionResult.failure("凭证无法解析")
         return try {
-            val url = "${billingBase(credential)}$PATH_CHECKIN"
             // 签到端点要用 Electron UA（见 checkinAgent），普通 UA 会被边缘层裸 401
             val headers = billingHeaders(credential).toMutableMap()
             headers["User-Agent"] = checkinAgent(endpoint(credential))
+            val base = billingBase(credential)
+
+            // 1. 活动状态先行（官方客户端同款流程）：已签/未激活直接给准确结果，
+            //    不去碰领取端点
+            val (statusStatus, statusBody) = postJson("$base$PATH_CHECKIN_STATUS", credential, "{}", headers)
+            if (statusStatus in 200..299) {
+                val data = envelopeData(statusBody)
+                if (data?.boolOrNull("today_checked_in") == true ||
+                    data?.boolOrNull("todayCheckedIn") == true
+                ) {
+                    val credit = data.firstNumber("today_credit", "daily_credit") ?: 0.0
+                    val creditText = if (credit > 0 && credit == credit.toLong().toDouble()) {
+                        "（+${credit.toLong()}）"
+                    } else if (credit > 0) {
+                        "（+$credit）"
+                    } else {
+                        ""
+                    }
+                    return ProviderActionResult.success("今日已签到$creditText")
+                }
+                if (data?.boolOrNull("active") == false) {
+                    return ProviderActionResult.failure("签到活动当前未激活")
+                }
+            }
+
+            // 2. 领取
+            val url = "$base$PATH_CHECKIN"
             val (status, text) = postJson(url, credential, "{}", headers)
             val message = extractMessage(text)
             // 「今天已签到」不是失败：上游用 HTTP 400 + 一句中文表达，
             // 如果按失败处理，用户看到的是一条红字报错，其实今天完全没事。
             if (isAlreadyCheckedIn(message)) {
                 return ProviderActionResult.success("今日已签到")
+            }
+            if (status == 401) {
+                // daily-checkin 对第三方客户端一律 401——官方参考实现带全套 Electron
+                // UA 也一样，它的结论就是「签到只认官方客户端」。这里用一次额度读
+                // 验证登录态：活着 → 如实告知；也 401 → 才是真登录失效。
+                return checkinIneligible(credential, headers)
             }
             if (status !in 200..299) {
                 hooks.onLog("签到失败（HTTP $status）：$url" + describeBody(text))
@@ -1032,18 +1065,24 @@ class CodeBuddyProvider internal constructor(
         }
     }
 
-    /**
-     * 签到专用 UA：从客户端 5.12.0 起，两个签到计费端点（checkin-activity-status /
-     * daily-checkin）改由桌面端用 **Electron 应用自身的 UA** 发送
-     * （5.12.5 的 buildCheckinHeaders：app.userAgentFallback），不再是
-     * `WorkBuddy/<版本>`——用错 UA 会被边缘层回裸 401（实测）。
-     *
-     * Electron 37 的 UA 形状：`Mozilla/5.0 (<os>) AppleWebKit/537.36 (KHTML, like
-     * Gecko) <name>/<app> Chrome/<chrome> Electron/<electron> Safari/537.36`；
-     * 客户端还会在 Chrome/ 前补 `<applicationName>/<app>`，已有同名 token（不区分
-     * 大小写）则不补——国内构建的 Electron 名与 applicationName 都是 WorkBuddy，
-     * 所以 token 只出现一次；国外构建的 Electron 名是去掉空格的 WorkBuddyAI。
-     */
+    /** daily-checkin 拒了第三方：先验证登录态活着，再给「只认官方客户端」的结论。 */
+    private fun checkinIneligible(credential: Credential, headers: Map<String, String>): ProviderActionResult {
+        val alive = runCatching {
+            val (status, _) = postJson(
+                "${billingBase(credential)}$PATH_USER_RESOURCE",
+                credential,
+                userResourceBody(),
+                headers,
+            )
+            status in 200..299
+        }.getOrDefault(false)
+        return if (alive) {
+            ProviderActionResult.failure(CHECKIN_APP_ONLY_MESSAGE)
+        } else {
+            ProviderActionResult.failure("账号登录已失效，请重新登录")
+        }
+    }
+
     // ------------------------------------------------------------------ 凭证
 
     private val refreshLock = Any()
@@ -1880,6 +1919,13 @@ class CodeBuddyProvider internal constructor(
         /** 签到 UA 里的 Electron 标识（官方桌面构建 5.13.x 实测值）。 */
         const val CHECKIN_ELECTRON_CHROME = "138.0.7204.251"
         const val CHECKIN_ELECTRON_VERSION = "37.10.3"
+
+        /** 签到活动状态端点（官方客户端先查它再领取）。 */
+        const val PATH_CHECKIN_STATUS = "{{SECRET_98av6byz}}"
+
+        /** daily-checkin 拒第三方后的结论口径。 */
+        const val CHECKIN_APP_ONLY_MESSAGE =
+            "WorkBuddy 的每日签到只认官方客户端，第三方无法代签；账号登录态正常，无需重新登录"
 
         internal fun checkinAgent(endpoint: Endpoint): String {
             val electronName = if (endpoint.appName.equals("WorkBuddy", ignoreCase = true)) "WorkBuddy" else "WorkBuddyAI"
