@@ -62,6 +62,9 @@ fun ProviderDetailScreen(
                     viewModel.smsLogin(id, phone, code, ccode, onResult)
                 }
             },
+            onPasswordLogin = { id, phone, password, onResult ->
+                viewModel.passwordLogin(id, phone, password, onResult)
+            },
             onFetchHumanCheck = { id, phone, onResult -> viewModel.fetchHumanCheck(id, phone, onResult) },
             onHumanCheckPassed = { id -> viewModel.notifyHumanCheckPassed(id) },
             requiresHumanCheck = { id -> viewModel.requiresHumanCheck(id) },

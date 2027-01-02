@@ -30,6 +30,7 @@ import io.synapse.app.service.GatewayService
 import io.synapse.app.service.GatewayTileService
 import io.synapse.app.service.LoginWaitService
 import io.synapse.core.gateway.BatchActionResult
+import io.synapse.core.gateway.completePasswordLogin
 import io.synapse.core.gateway.BatchProgress
 import io.synapse.core.gateway.BatchStage
 import io.synapse.core.gateway.BatchTarget
@@ -1643,6 +1644,19 @@ class AppViewModel(
             val msgid = smsMsgIds[providerId].orEmpty()
             val outcome = withContext(Dispatchers.IO) {
                 engine.completeSmsLogin(providerId, phone, code, msgid, ccode.ifBlank { "86" })
+            }
+            _state.value = _state.value.copy(busy = "", notice = noticeOf(providerId, outcome))
+            onResult(if (outcome.ok) "" else outcome.error)
+            refresh()
+        }
+    }
+
+    /** 手机号密码登录（商汤小浣熊）。 */
+    fun passwordLogin(providerId: String, phone: String, password: String, onResult: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = "正在登录")
+            val outcome = withContext(Dispatchers.IO) {
+                engine.completePasswordLogin(providerId, phone, password)
             }
             _state.value = _state.value.copy(busy = "", notice = noticeOf(providerId, outcome))
             onResult(if (outcome.ok) "" else outcome.error)

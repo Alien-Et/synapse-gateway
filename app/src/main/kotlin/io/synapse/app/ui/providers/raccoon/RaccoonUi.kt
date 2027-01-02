@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.google.gson.JsonObject
 import io.synapse.app.ui.ChoiceChip
 import io.synapse.app.ui.OutlineActionButton
@@ -58,6 +59,9 @@ object RaccoonUi : ProviderUi {
     override fun LoginEntry(accounts: List<AccountStatus>, actions: ProviderUiActions) {
         var expanded by remember { mutableStateOf(false) }
         var raw by remember { mutableStateOf("") }
+        var passwordExpanded by remember { mutableStateOf(false) }
+        var phone by remember { mutableStateOf("") }
+        var password by remember { mutableStateOf("") }
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionCard(enterIndex = 0) {
@@ -69,6 +73,38 @@ object RaccoonUi : ProviderUi {
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("在浏览器中打开小浣熊登录页")
+                }
+                OutlineActionButton(
+                    text = if (passwordExpanded) "收起密码登录" else "手机号密码登录",
+                ) { passwordExpanded = !passwordExpanded }
+                if (passwordExpanded) {
+                    OutlinedTextField(
+                        value = phone,
+                        onValueChange = { phone = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("手机号（默认 +86，可写 +852/+853/+81 开头）") },
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("密码") },
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                    Button(
+                        onClick = {
+                            actions.onPasswordLogin(id, phone.trim(), password) { error ->
+                                actions.onNotice(error.ifEmpty { "密码登录成功" })
+                            }
+                            password = ""
+                        },
+                        enabled = phone.isNotBlank() && password.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("登录")
+                    }
                 }
                 OutlineActionButton(
                     text = if (expanded) "收起粘贴导入" else "粘贴回调链接导入",

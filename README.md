@@ -438,7 +438,7 @@ trae-global/qwen-max            →  字节国外/qwen-max
 | `trae` | 字节 | 国内 `trae.cn` / 国外 `trae.ai` | SOLO 私有通道，协议转换最重 |
 | `antigravity` | 谷歌 | `cloudcode-pa.googleapis.com` | Gemini 风格协议 |
 | `loomy` | 讯飞 | `xfinfr.com` | 鉴权失败返回 HTTP 200 + 业务码 |
-| `raccoon` | 商汤 | `xiaohuanxiong.com` | OpenAI 结构包在 `data` 里 |
+| `raccoon` | 商汤 | `www.xiaohuanxiong.com` | OpenAI 结构包在 `data` 里；对话身份对齐桌面客户端 1.3.0（防 200109 风控）；思考档位/工具循环引用/输出上限按目录处理；支持手机号密码登录 |
 | `mcloud` | 灵犀 | `ai.yun.139.com` / `orches.yun.139.com` | 请求体加密；短信登录带滑块人机校验 |
 | `chatgpt` | ChatGPT | Codex 订阅后端 | Responses API，不是 Chat Completions |
 | `cline` | Cline | `api.cline.bot` | 免费池 / 订阅池共用一份凭证 |

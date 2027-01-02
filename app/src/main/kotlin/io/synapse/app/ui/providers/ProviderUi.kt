@@ -39,7 +39,10 @@ class ProviderUiActions(
     val onSmsLogin:
         (providerId: String, phone: String, code: String, ccode: String, onResult: (String) -> Unit) -> Unit =
         { _, _, _, _, _ -> },
-    /**
+    /** 手机号密码登录（商汤小浣熊）；[onResult] 回传错误信息（空串表示成功）。 */
+    val onPasswordLogin: (providerId: String, phone: String, password: String, onResult: (String) -> Unit) -> Unit =
+        { _, _, _, _ -> },
+        /**
      * 拉一张人机校验图（移动云盘的滑动拼图）；不支持该能力的供应商回 null。
      *
      * 用同步回调而不是挂起函数，是为了让界面能像「点一下换一张」那样随手调用：

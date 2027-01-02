@@ -18,6 +18,7 @@ import io.synapse.core.provider.DeviceCodeSupport
 import io.synapse.core.provider.ErrorKind
 import io.synapse.core.provider.LoopbackOAuthSupport
 import io.synapse.core.provider.Provider
+import io.synapse.core.provider.PasswordLoginSupport
 import io.synapse.core.provider.ProviderAccount
 import io.synapse.core.provider.ProviderActionResult
 import io.synapse.core.provider.ProviderTaskListView
@@ -255,6 +256,18 @@ fun GatewayEngine.completeSmsLogin(
             LoginOutcome(LoginState.FAILED, error = e.message ?: "登录失败")
         }
     }
+
+/** 手机号 + 密码登录（商汤小浣熊）。 */
+fun GatewayEngine.completePasswordLogin(providerId: String, phone: String, password: String): LoginOutcome {
+    val support = registry.get(providerId) as? PasswordLoginSupport
+        ?: return LoginOutcome(LoginState.FAILED, error = "该供应商不支持密码登录")
+    return try {
+        adopt(providerId, support.loginByPassword(phone, password), "登录")
+    } catch (e: Exception) {
+        logWarn("登录失败（$providerId）：${e.message}")
+        LoginOutcome(LoginState.FAILED, error = e.message ?: "登录失败")
+    }
+}
 
 fun GatewayEngine.startDeviceAuth(providerId: String, region: String = ""): DeviceAuthTicket {
         val support = registry.get(providerId) as? DeviceCodeSupport

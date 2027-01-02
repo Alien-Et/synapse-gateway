@@ -104,7 +104,8 @@ class RaccoonProviderTest {
         ]}}"""
         withUpstream(path = "/api/web/llm/v2/model_catalog", body = body) { base ->
             val view = RaccoonProvider(host = base).listModels(account())
-            assertEquals(2, view.models.size, view.models.toString())
+            // 目录漏列默认模型时补一条 raccoon-chat-ml-5-5，所以是 2 + 1
+            assertEquals(3, view.models.size, view.models.toString())
 
             val glm = view.models[0]
             assertEquals("sn-glm-5-3", glm.id)

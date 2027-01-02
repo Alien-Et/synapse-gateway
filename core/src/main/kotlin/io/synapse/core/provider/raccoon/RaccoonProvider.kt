@@ -13,6 +13,7 @@ import io.synapse.core.provider.ErrorKind
 import io.synapse.core.provider.FailedChatCall
 import io.synapse.core.provider.LineTransformStream
 import io.synapse.core.provider.OpenAiSseAggregator
+import io.synapse.core.provider.PasswordLoginSupport
 import io.synapse.core.provider.Provider
 import io.synapse.core.provider.ProviderAccount
 import io.synapse.core.provider.ProviderActionResult
@@ -65,7 +66,7 @@ class RaccoonProvider(
     private val hooks: ProviderHooks = ProviderHooks(),
     private val nowMillis: () -> Long = System::currentTimeMillis,
     private val host: String = HOST,
-) : Provider, WebLoginSupport {
+) : Provider, WebLoginSupport, PasswordLoginSupport {
 
     override val id: String = ID
     override val displayName: String = "商汤"
@@ -76,22 +77,17 @@ class RaccoonProvider(
     // ------------------------------------------------------------------ 模型
 
     override fun listModels(account: ProviderAccount?): ProviderModelCatalogView {
-        val credential = account?.let { parse(it) }
-        if (credential == null) {
+        val credential = account?.let { parse(it) } ?: run {
             // 没有账号不算「失败」——登录前本就不该有模型，不能报红吓人。
             return ProviderModelCatalogView(emptyList(), fromFallback = false, error = "")
         }
-        return try {
-            val models = fetchModels(credential)
-            if (models.isEmpty()) {
-                ProviderModelCatalogView(emptyList(), fromFallback = false, error = "上游返回空模型列表")
-            } else {
-                ProviderModelCatalogView(models, fromFallback = false, error = "")
-            }
-        } catch (e: Exception) {
-            hooks.onLog("小浣熊拉取模型目录失败：${e.message ?: "未知错误"}")
-            ProviderModelCatalogView(emptyList(), fromFallback = false, error = NetworkErrorText.describe(e, host))
+        val models = toProviderModels(catalogFor(credential, account?.uid.orEmpty()))
+        if (models.isNotEmpty()) {
+            return ProviderModelCatalogView(models, fromFallback = false, error = "")
         }
+        // 目录读不到（上游拒绝/网络失败）：退到内置兜底清单并明说，比空列表 + 报错有用得多
+        hooks.onLog("小浣熊：模型目录读不到，使用内置兜底清单")
+        return ProviderModelCatalogView(toProviderModels(RACCOON_FALLBACK_MODELS), fromFallback = true, error = "")
     }
 
     override fun resolveModel(requested: String): String {
@@ -119,11 +115,53 @@ class RaccoonProvider(
             return FailedChatCall(503, "凭证已过期且刷新未成功，稍后会自动重试")
         }
         val streaming = isStreamingBody(openAiBody)
-        val model = resolveModel(requestedModelOf(openAiBody))
-        val body = prepareRaccoonBody(openAiBody)
+        val requested = resolveModel(requestedModelOf(openAiBody))
+        var body = prepareRaccoonBody(openAiBody)
+        // SenseNova 6.8 Flash 对「回放的 reasoning 别名」必回 400：只在 assistant 消息
+        // 同时带 reasoning 与 reasoning_content 时删掉 reasoning（单独的 reasoning 是
+        // 真实思考文本，保留），user/tool 消息从不碰。
+        raccoonStripFlashReasoningAlias(body)?.let { body = it }
+        // 一个 arguments 为空的工具会把整轮 400 掉：补上 type: object 与空 properties
+        raccoonObjectParams(body)?.let { body = it }
+        // 会话身份：桌面客户端的每个请求都带会话 id（整段对话不变）与轮次 id（每条提问
+        // 一个）。没有它同样是 200109 风控眼里的「非官方客户端」。
+        val parsedBody = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull()
+        val session = raccoonSessionFor(account.uid, parsedBody)
+        val turn = raccoonTurnOf(session, parsedBody)
+        // 思考档位与模型写法都取自账号自己的目录；目录读不到就按原样发，不硬挡对话
+        var catalog = catalogFor(credential, account.uid)
+        if (catalog.isNotEmpty()) {
+            raccoonApplyThinkingLevel(body, raccoonThinkingOf(requested, catalog))?.let { body = it }
+        }
+        if (catalog.isNotEmpty()) {
+            var sent = raccoonModelFor(requested, catalog.map { it.id })
+            if (sent == null) {
+                // 目录可能是旧的：强制重读一次。仍不认识就拒绝——付费账号对不认识的 id
+                // 会静默换成默认模型计费（实测），宁可拒绝也不能盲发。
+                catalog = catalogFor(credential, account.uid, force = true)
+                if (catalog.isEmpty()) {
+                    sent = requested
+                } else {
+                    sent = raccoonModelFor(requested, catalog.map { it.id })
+                        ?: return FailedChatCall(
+                            404,
+                            "商汤小浣熊：这个账号不提供模型 $requested（model_not_found）",
+                        )
+                }
+            }
+            if (sent != requested) raccoonWithModel(body, sent)?.let { body = it }
+            val vendorId = sent.substringAfterLast('/')
+            catalog.firstOrNull { it.id == vendorId }
+                ?.takeIf { it.outputNamed && it.output > 0 }
+                ?.let { entry ->
+                    // 只有目录明示的输出上限才截：猜测值从不缩短请求
+                    raccoonCapOutput(body, entry.output)?.let { body = it }
+                }
+        }
 
+        val headers = clientChatHeaders(credential, session, turn)
         val conn = try {
-            openChatConnection(credential, body)
+            open("$host$PATH_CHAT", body, headers)
         } catch (e: Exception) {
             hooks.onLog("小浣熊请求异常：${NetworkErrorText.logText(e, host)}")
             return FailedChatCall(0, NetworkErrorText.describe(e, host))
@@ -139,7 +177,7 @@ class RaccoonProvider(
         if (status == 404) {
             conn.disconnect()
             val fallback = try {
-                open("$host$PATH_CHAT_V1", body, chatHeaders(credential))
+                open("$host$PATH_CHAT_V1", body, headers)
             } catch (e: Exception) {
                 hooks.onLog("小浣熊请求异常：${NetworkErrorText.logText(e, host)}")
                 return FailedChatCall(0, NetworkErrorText.describe(e, host))
@@ -151,14 +189,41 @@ class RaccoonProvider(
                 hooks.onLog("小浣熊请求异常：${NetworkErrorText.logText(e, host)}")
                 return FailedChatCall(0, NetworkErrorText.describe(e, host))
             }
-            return finishChat(fallback, v1Status, streaming, model)
+            return finishChat(fallback, v1Status, streaming, requested)
         }
-        return finishChat(conn, status, streaming, model)
+        // 一个带循环 $ref 的工具会在生成前被整轮 400（400 tools[N].… contains cyclic $ref）：
+        // 把递归就地裁掉重发一次，模型/档位/上限等已就绪的改写全部保留。
+        if (status == 400) {
+            val errorBody = runCatching { HttpSupport.readLimited(conn.errorStream) }.getOrDefault("")
+            conn.disconnect()
+            val cut = if (Regex("\\bcyclic \\${'$'}ref", RegexOption.IGNORE_CASE).containsMatchIn(errorBody)) {
+                raccoonUncycledTools(body)
+            } else {
+                null
+            }
+            if (cut == null) {
+                val message = extractMessage(errorBody)
+                    .ifEmpty { errorBody.trim().take(300) }
+                    .ifEmpty { "上游拒绝请求（HTTP 400）" }
+                return FailedChatCall(400, message)
+            }
+            val retry = try {
+                open("$host$PATH_CHAT", cut, headers)
+            } catch (e: Exception) {
+                hooks.onLog("小浣熊请求异常：${NetworkErrorText.logText(e, host)}")
+                return FailedChatCall(0, NetworkErrorText.describe(e, host))
+            }
+            val retryStatus = try {
+                retry.responseCode
+            } catch (e: Exception) {
+                retry.disconnect()
+                hooks.onLog("小浣熊请求异常：${NetworkErrorText.logText(e, host)}")
+                return FailedChatCall(0, NetworkErrorText.describe(e, host))
+            }
+            return finishChat(retry, retryStatus, streaming, requested)
+        }
+        return finishChat(conn, status, streaming, requested)
     }
-
-    /** v2 优先，v2 不存在时回退 v1。 */
-    private fun openChatConnection(credential: Credential, body: String): HttpURLConnection =
-        open("$host$PATH_CHAT", body, chatHeaders(credential))
 
     private fun finishChat(
         conn: HttpURLConnection,
@@ -290,6 +355,27 @@ class RaccoonProvider(
     }
 
     override fun classify(status: Int, body: String): UpstreamError {
+        // 200109：账号被临时限制（异常调用/非官方客户端访问），限「几小时」且不支持提前恢复。
+        // 按普通限流短冷却会立刻重试，每次被拒都在加深风控——给满 3 小时冷却。
+        if (status == 429 && raccoonSaidCode(body, RESTRICTED_CODE)) {
+            val said = extractMessage(body).ifEmpty { "检测到异常调用或非官方客户端访问" }
+            val suffix = if (said.contains(RESTRICTED_CODE.toString())) "" else " [$RESTRICTED_CODE]"
+            return UpstreamError(
+                ErrorKind.SOFT_RATE,
+                "$said$suffix（这个账号暂停使用 3 小时）",
+                RESTRICTED_CODE,
+                RESTRICTED_REST_MS,
+            )
+        }
+        // 1000007：积分余额不足。与登录态无关，绝不能判 SESSION_DEAD；目录里标限免的
+        // 模型也可能要求账户里有余额才放行，这句必须讲给用户听。
+        if (status == 400 && raccoonSaidCode(body, CREDITS_CODE)) {
+            return UpstreamError(
+                ErrorKind.QUOTA,
+                "积分余额不足，请充值后重试（目录里标为限免的模型，也可能要求账户里有余额才会放行）",
+                CREDITS_CODE,
+            )
+        }
         val message = extractMessage(body).ifEmpty { "上游 HTTP $status" + bodySnippet(body) }
         val kind = when {
             status == 401 || status == 403 -> ErrorKind.SESSION_DEAD
@@ -300,6 +386,14 @@ class RaccoonProvider(
             else -> ErrorKind.CLIENT
         }
         return UpstreamError(kind, message)
+    }
+
+    /** 200109/1000007 的识别：code 出现在顶层、error 下，或写在文案里（「… [200109]」）。 */
+    private fun raccoonSaidCode(body: String, code: Long): Boolean {
+        if (body.contains("[$code]")) return true
+        val parsed = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull() ?: return false
+        val candidates = listOf(parsed.stringOrNull("code"), parsed.objOrNull("error")?.stringOrNull("code"))
+        return candidates.any { it?.trim() == code.toString() }
     }
 
     // ------------------------------------------------------------------ 凭证刷新
@@ -443,7 +537,36 @@ class RaccoonProvider(
         val accessToken = data.firstString("access_token", "accessToken")
         val refreshToken = data.firstString("refresh_token", "refreshToken")
         if (accessToken.isEmpty()) throw IllegalStateException("换取凭证响应缺少 access_token")
+        return credentialFromTokens(accessToken, refreshToken)
+    }
 
+    /** 手机号 + 密码登录（支持 +86/+852/+853/+81）。 */
+    override fun loginByPassword(phone: String, password: String): ProviderAccount {
+        if (password.isEmpty()) throw IllegalArgumentException("密码不能为空")
+        val (nation, number) = raccoonSplitPhone(phone)
+        val (status, text) = postJson(
+            "$host$PATH_IAM_PASSWORD_LOGIN",
+            JsonObject().apply {
+                addProperty("nation_code", nation)
+                addProperty("phone", raccoonEncryptCredential(number))
+                addProperty("password", raccoonEncryptCredential(password))
+            }.toString(),
+            mapOf("Origin" to host, "Referer" to "$host/login"),
+        )
+        if (status !in 200..299) {
+            throw IllegalStateException(extractMessage(text).ifEmpty { "密码登录失败（HTTP $status）" })
+        }
+        val data = envelopeData(text) ?: throw IllegalStateException("密码登录响应异常：${text.take(200)}")
+        val access = data.firstString("access_token", "accessToken")
+        val refresh = data.firstString("refresh_token", "refreshToken")
+        if (access.isEmpty()) {
+            throw IllegalStateException(extractMessage(text).ifEmpty { "密码登录响应缺少 access_token" })
+        }
+        return credentialFromTokens(access, refresh)
+    }
+
+    /** access/refresh token → 账号（昵称/组织/uid 从 token 与 user_info 解）。 */
+    private fun credentialFromTokens(accessToken: String, refreshToken: String): ProviderAccount {
         var nickname = jwtClaim(accessToken, "name")
         var pro = false
         var orgCode = ""
@@ -586,61 +709,89 @@ class RaccoonProvider(
 
     // ------------------------------------------------------------------ 上游
 
-    private fun fetchModels(credential: Credential): List<ProviderModel> {
-        val (status, text) = getJson("$host$PATH_MODELS", jsonHeaders(credential))
-        if (status !in 200..299) throw IllegalStateException("模型接口 HTTP $status")
-        val root = runCatching { JsonParser.parseString(text).asJsonObject }.getOrNull()
-            ?: throw IllegalStateException("模型响应不是合法 JSON")
-        // 上游目录结构不稳定（data 可能是数组，也可能嵌套在任意键下），递归找「最像模型列表」的数组。
-        val array = findModelArray(root)
-            ?: throw IllegalStateException("模型响应里找不到模型数组（顶层键：${root.keySet().joinToString(",")}）")
-        val result = ArrayList<ProviderModel>()
-        val seen = HashSet<String>()
-        for (element in array) {
-            val item = element.takeIf { it.isJsonObject }?.asJsonObject ?: continue
-            val modelId = item.firstString("id", "model", "model_id", "modelId", "name", "code")
-            if (modelId.isEmpty() || !seen.add(modelId)) continue
-            // ⚠️ context_window / max_tokens 嵌套在 params 里（顶层没有），
-            // 只读顶层会让上下文窗口一直是 0、界面显示不出来。
-            val params = item.objOrNull("params")
-            val contextWindow = item
-                .firstLong("context_window", "contextWindow", "max_input_tokens", "maxInputTokens", "max_context")
-                .takeIf { it > 0 }
-                ?: params?.firstLong("context_window", "contextWindow", "max_context", "max_input_tokens")
-                ?: 0L
-            val maxOutput = params?.firstLong("max_tokens", "max_output_tokens", "maxOutputTokens") ?: 0L
+    // ------------------------------------------------------------------ 模型目录
 
-            // 倍率：billing_multiplier 是基准价，billing_effective_multiplier 是当前实际生效价
-            // （限免活动时为 0）。折扣的起止时间由**服务器实时下发**（billing_discounts[].start_at/end_at），
-            // 不是本地硬编码——活动延期或提前结束，刷新一次就跟着变。
-            val baseRate = item.doubleOrNull("billing_multiplier")
-            val effectiveRate = item.doubleOrNull("billing_effective_multiplier")
-            val discount = item.arrayOrNull("billing_discounts")
-                ?.firstOrNull { it.isJsonObject }?.asJsonObject
-            val discountName = discount?.stringOrNull("name").orEmpty()
-            val discountEnd = discount?.stringOrNull("end_at")?.let { formatDiscountEnd(it) }
+    private data class CatalogCache(val at: Long, val models: List<RaccoonCatalogModel>)
 
-            result.add(
-                ProviderModel(
-                    id = modelId,
-                    // description 是给人看的名字（如 Raccoon-Work），name 字段其实是模型 id
-                    name = item.firstString(
-                        "display_name", "displayName", "title", "description", "name", "model_name",
-                    ).ifEmpty { modelId },
-                    contextWindow = contextWindow,
-                    extra = buildMap {
-                        if (baseRate != null && baseRate > 0) put("rate", formatRate(baseRate) + "×")
-                        if (baseRate != null && effectiveRate != null && effectiveRate != baseRate) {
-                            put("rateDiscount", formatRate(effectiveRate) + "×")
-                            if (discountName.isNotEmpty()) put("rateDiscountTag", discountName)
-                            if (discountEnd != null) put("rateDiscountUntil", discountEnd)
-                        }
-                        if (maxOutput > 0) put("maxOutput", maxOutput.toString())
-                    },
-                ),
+    private val catalogLock = Any()
+
+    @Volatile
+    private var catalogCache: Map<String, CatalogCache> = emptyMap()
+
+    /**
+     * 账号自己的模型目录（10 分钟缓存）。
+     *
+     * 拉取失败时沿用缓存里的旧目录；完全没有就返回空——对话按原样发请求，列表展示退到
+     * 内置兜底清单。目录被上游拒绝（200114）时报错要写清是哪边拒的，它不是登录态问题。
+     */
+    private fun catalogFor(credential: Credential, uid: String, force: Boolean = false): List<RaccoonCatalogModel> {
+        val key = uid.ifEmpty { credential.accessToken.hashCode().toString() }
+        if (!force) {
+            synchronized(catalogLock) {
+                catalogCache[key]?.takeIf { nowMillis() - it.at < CATALOG_TTL_MS }?.let { return it.models }
+            }
+        }
+        return try {
+            val (status, text) = getJson("$host$PATH_MODELS", jsonHeaders(credential))
+            if (status !in 200..299) throw IllegalStateException(catalogRefusal(status, text))
+            val models = raccoonParseCatalog(text)
+            if (models.isEmpty()) throw IllegalStateException("上游返回空模型目录")
+            synchronized(catalogLock) { catalogCache = catalogCache + (key to CatalogCache(nowMillis(), models)) }
+            models
+        } catch (e: Exception) {
+            hooks.onLog("小浣熊拉取模型目录失败：${e.message ?: "未知错误"}")
+            synchronized(catalogLock) { catalogCache[key] }?.models ?: emptyList()
+        }
+    }
+
+    /** 目录被拒时的报错文案：200114 是上游拒绝模型服务，不是凭证问题。 */
+    private fun catalogRefusal(status: Int, body: String): String {
+        val message = extractMessage(body).ifEmpty { bodySnippet(body) }
+        if (body.contains(NO_SERVICE_CODE.toString())) {
+            return "HTTP $status [$NO_SERVICE_CODE] 上游拒绝模型服务：" +
+                message.ifEmpty { "当前请求无权访问模型服务" }
+        }
+        return "模型接口 HTTP $status${message.take(160)}"
+    }
+
+    /**
+     * 目录条目 → UI 模型。付费账号目录给每个 id 加 -p 后缀、免费账号不加，同一模型两种
+     * 写法并存时只留一条（裸 id 优先），否则每个模型在选择器里出现两次。
+     */
+    private fun toProviderModels(entries: List<RaccoonCatalogModel>): List<ProviderModel> {
+        val merged = LinkedHashMap<String, RaccoonCatalogModel>()
+        for (entry in entries) {
+            val bare = entry.id.removeSuffix("-p")
+            val existing = merged[bare]
+            if (existing == null || (existing.id.endsWith("-p") && !entry.id.endsWith("-p"))) {
+                merged[bare] = entry
+            }
+        }
+        return merged.values.map { entry ->
+            ProviderModel(
+                id = entry.id.removeSuffix("-p"),
+                name = entry.name,
+                contextWindow = entry.context,
+                extra = buildMap {
+                    val base = entry.rateBase
+                    if (base != null && base > 0) put("rate", formatRate(base) + "×")
+                    if (entry.rateEffective != null && base != null && entry.rateEffective != base) {
+                        put("rateDiscount", formatRate(entry.rateEffective) + "×")
+                        if (entry.discountName.isNotEmpty()) put("rateDiscountTag", entry.discountName)
+                        entry.discountEnd.takeIf { it.isNotEmpty() }
+                            ?.let { raccoonFormatDiscountEnd(it) }
+                            ?.let { put("rateDiscountUntil", it) }
+                    }
+                    if (entry.free) put("free", "true")
+                    if (entry.images) put("vision", "true")
+                    if (entry.output > 0) put("maxOutput", entry.output.toString())
+                    if (entry.reasoning) put("reasoning", "true")
+                    entry.thinking?.let { thinking ->
+                        put("thinkingLevels", thinking.levels.joinToString("/") { it.value })
+                    }
+                },
             )
         }
-        return result
     }
 
     /** 倍率显示：整数不带小数点（1 → `1`），小数最多两位（0.75 → `0.75`）。 */
@@ -650,55 +801,6 @@ class RaccoonProvider(
         } else {
             String.format(java.util.Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
         }
-
-    /**
-     * 折扣结束时间 →「10月31日 23:59」这种短标签。
-     *
-     * ⚠️ 上游 `end_at` 是**下一段开始的时刻**（如 `2026-11-01T00:00:00+08:00` 表示 10-31 23:59 结束），
-     * 所以展示前减 1 秒，否则会和官方文案「限免至10月31日」对不上，看起来像多送一天。
-     *
-     * 时间完全来自服务器（活动延期/提前结束刷新即变），本地不做任何硬编码。
-     * 解析失败返回 null，界面退回只显示折扣倍率。
-     */
-    private fun formatDiscountEnd(raw: String): String? = runCatching {
-        val end = OffsetDateTime.parse(raw.trim()).minusSeconds(1)
-        val now = OffsetDateTime.now()
-        val hh = end.hour.toString().padStart(2, '0')
-        val mm = end.minute.toString().padStart(2, '0')
-        if (end.year == now.year) {
-            "${end.monthValue}月${end.dayOfMonth}日 $hh:$mm"
-        } else {
-            "${end.year}年${end.monthValue}月${end.dayOfMonth}日"
-        }
-    }.getOrNull()
-
-    /** 读倍率：JSON 里可能是整数 `1` 也可能是小数 `0.75`，非数字（如 "normal"）返回 null。 */
-    private fun JsonObject.doubleOrNull(name: String): Double? =
-        get(name)?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asDouble }.getOrNull() }
-
-    /**
-     * 在任意嵌套层级里找「最像模型列表」的数组：元素是对象、且带 id/model/model_id/name 之一。
-     * 取命中元素最多的那个数组。
-     */
-    private fun findModelArray(root: JsonElement): JsonArray? {
-        val candidates = ArrayList<JsonArray>()
-        fun idOf(obj: JsonObject): String =
-            obj.firstString("id", "model", "model_id", "modelId", "name", "code")
-        fun walk(element: JsonElement) {
-            when {
-                element.isJsonArray -> {
-                    val arr = element.asJsonArray
-                    val looksLikeModels = arr.size() > 0 &&
-                        arr.count { it.isJsonObject && idOf(it.asJsonObject).isNotEmpty() } >= arr.size() / 2 + 1
-                    if (looksLikeModels) candidates.add(arr)
-                    arr.forEach { walk(it) }
-                }
-                element.isJsonObject -> element.asJsonObject.entrySet().forEach { walk(it.value) }
-            }
-        }
-        walk(root)
-        return candidates.maxByOrNull { it.size() }
-    }
 
     private fun fetchUserInfo(accessToken: String): JsonObject? {
         val (status, text) = getJson("$host$PATH_USER_INFO", bearerHeaders(accessToken))
@@ -780,13 +882,36 @@ class RaccoonProvider(
     )
 
     /** 对话请求头。web 通道需要伪装成官方桌面客户端。 */
-    private fun chatHeaders(credential: Credential): Map<String, String> = buildMap {
-        put("Accept", "text/event-stream, application/json")
+    /**
+     * 对话请求的身份头：完整复刻桌面客户端 1.3.0（box-agent 1.0.7，openai-python 的
+     * AsyncOpenAI）发出去的那一套——SDK 自己的 X-Stainless 头族 + 宿主客户端身份
+     * （x-client-*）。上游的 200109 风控「非官方客户端访问」就是按这组判的：对话通道
+     * 只带这一套，多带的 UA/X-Org-Code 反而暴露「不是官方客户端」。
+     */
+    private fun clientChatHeaders(credential: Credential, session: String, turn: String): Map<String, String> = buildMap {
+        put("Accept", "application/json")
         put("Content-Type", "application/json")
+        put("User-Agent", "AsyncOpenAI/Python $OPENAI_PYTHON_SDK")
+        put("X-Stainless-Lang", "python")
+        put("X-Stainless-Package-Version", OPENAI_PYTHON_SDK)
+        put("X-Stainless-OS", "Windows")
+        put("X-Stainless-Arch", "x64")
+        put("X-Stainless-Runtime", "CPython")
+        put("X-Stainless-Runtime-Version", CPYTHON)
+        put("X-Stainless-Async", "async:asyncio")
+        put("x-stainless-retry-count", "0")
+        put("x-stainless-read-timeout", CLIENT_READ_TIMEOUT_S)
+        put("x-client-name", CLIENT_PACKAGE_ID)
+        put("x-client-platform", "desktop-windows-x64")
+        put("x-client-version", "v$CLIENT_APP_VERSION")
+        put("x-client-channel", "official")
+        put("x-client-os-version", CLIENT_OS_VERSION)
         put("Authorization", "Bearer ${credential.accessToken}")
-        put("User-Agent", CLIENT_UA)
-        put("Accept-Language", "zh-Hans")
-        if (credential.orgCode.isNotEmpty()) put("X-Org-Code", credential.orgCode)
+        put("X-RACCOON-Call-Kind", "session_turn")
+        if (session.isNotEmpty()) {
+            put("X-RACCOON-Session-ID", session)
+            if (turn.isNotEmpty()) put("X-RACCOON-Turn-ID", turn)
+        }
     }
 
     // ------------------------------------------------------------------ 工具
@@ -868,7 +993,7 @@ class RaccoonProvider(
     companion object {
         const val ID = "raccoon"
 
-        const val HOST = "https://xiaohuanxiong.com"
+        const val HOST = "https://www.xiaohuanxiong.com"
 
         const val APP_NAME = "Raccoon"
 
@@ -938,6 +1063,44 @@ class RaccoonProvider(
 
         /** 默认模型（官网标注为「默认」的 Raccoon Chat）。 */
         const val DEFAULT_MODEL = "raccoon-chat-ml-5-5"
+
+        // ---- 桌面客户端 1.3.0 的对话身份（box-agent 1.0.7 / openai-python 2.8.0）----
+        // 上游的 200109 风控「非官方客户端访问」就是按这组身份判的，必须整套装齐。
+
+        /** 桌面客户端版本。 */
+        const val CLIENT_APP_VERSION = "1.3.0"
+
+        /** 桌面客户端的 agent 包名。 */
+        const val CLIENT_PACKAGE_ID = "@raccoon/office-desktop"
+
+        /** 客户端内置 agent 用的 openai-python 版本。 */
+        const val OPENAI_PYTHON_SDK = "2.8.0"
+
+        /** 客户端内置 agent 用的 CPython 版本。 */
+        const val CPYTHON = "3.12.13"
+
+        /** box_agent.config LLMConfig.timeout，SDK 每个请求都带。 */
+        const val CLIENT_READ_TIMEOUT_S = "1200.0"
+
+        /** 客户端自报的系统版本（Windows 内核 release 形状）。 */
+        const val CLIENT_OS_VERSION = "10.0.26100"
+
+        /** 200109：账号被临时限制（异常调用/非官方客户端），限「几小时」且不支持提前恢复，按 3 小时冷却。 */
+        const val RESTRICTED_CODE = 200109L
+
+        internal const val RESTRICTED_REST_MS = 3L * 60 * 60 * 1000
+
+        /** 1000007：积分余额不足（与登录态无关；目录标限免的模型也可能要求有余额）。 */
+        const val CREDITS_CODE = 1000007L
+
+        /** 200114：上游拒绝模型服务（拉目录时；不是登录态问题）。 */
+        const val NO_SERVICE_CODE = 200114L
+
+        /** 手机号密码登录端点。 */
+        const val PATH_IAM_PASSWORD_LOGIN = "/api/iam/v1/auth/login/password/phone"
+
+        /** 模型目录缓存时长。 */
+        internal const val CATALOG_TTL_MS = 10L * 60 * 1000
 
         private const val CONNECT_TIMEOUT_MS = 30_000
         private const val READ_TIMEOUT_MS = 300_000

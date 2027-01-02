@@ -135,6 +135,17 @@ data class HumanCheckChallenge(
     val userAgent: String = "",
 )
 
+/**
+ * 手机号 + 密码登录（商汤小浣熊）。
+ *
+ * 与 [SmsLoginSupport] 并列是因为上游只认「密码」这条通道（AES-CFB 加密后直发），
+ * 不存在验证码环节；号码支持 +86/+852/+853/+81，其它国家码在 provider 里如实报错。
+ */
+interface PasswordLoginSupport {
+    /** [phone] 可带国家码（+86 缺省）；失败抛异常，消息直接给用户看。 */
+    fun loginByPassword(phone: String, password: String): ProviderAccount
+}
+
 interface LoopbackOAuthSupport {
     fun buildAuthUrl(): String
 
