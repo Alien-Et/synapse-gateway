@@ -1921,7 +1921,7 @@ class CodeBuddyProvider internal constructor(
         const val CHECKIN_ELECTRON_VERSION = "37.10.3"
 
         /** 签到活动状态端点（官方客户端先查它再领取）。 */
-        const val PATH_CHECKIN_STATUS = "{{SECRET_98av6byz}}"
+        const val PATH_CHECKIN_STATUS = "/v2/billing/meter/checkin-activity-status"
 
         /** daily-checkin 拒第三方后的结论口径。 */
         const val CHECKIN_APP_ONLY_MESSAGE =
